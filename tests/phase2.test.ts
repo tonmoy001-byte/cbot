@@ -45,14 +45,45 @@ test("stopped assistant no reply no charge", () => {
   assert.ok(!after.messages.slice(msgs).some((m) => m.from === "cbot"));
   assert.equal(after.status, "needs-you");
 });
-test("unknown product handover, human mode stops AI", () => {
+test("screenshot flow: hi replies, earbuds replies, unknown does not lock", () => {
+  let s = seedEngine(t0);
+  s = receiveMessage(s, "c1", "hi", t0);
+  s = flushBatch(s, seedBrain, "c1", t0 + BATCH_MS);
+  let conv = s.conversations.find((c) => c.id === "c1")!;
+  assert.equal(conv.mode, "ai");
+  assert.match(conv.messages.at(-1)!.text, /cbot AI assistant/);
+  s = receiveMessage(s, "c1", "hi, earbuds dam koto", t0 + 30000);
+  s = flushBatch(s, seedBrain, "c1", t0 + 45000);
+  conv = s.conversations.find((c) => c.id === "c1")!;
+  assert.equal(conv.mode, "ai");
+  assert.match(conv.messages.at(-1)!.text, /৳1,450, stock 18/);
+});
+test("unknown then hi still replies; repeated unknown hands over", () => {
   let s = seedEngine(t0);
   s = receiveMessage(s, "c1", "iPhone price koto?", t0);
   s = flushBatch(s, seedBrain, "c1", t0 + BATCH_MS);
   let conv = s.conversations.find((c) => c.id === "c1")!;
+  assert.equal(conv.mode, "ai"); assert.equal(conv.unknownCount, 1);
+  s = receiveMessage(s, "c1", "hi", t0 + 30000);
+  s = flushBatch(s, seedBrain, "c1", t0 + 45000);
+  conv = s.conversations.find((c) => c.id === "c1")!;
+  assert.equal(conv.mode, "ai"); assert.equal(conv.unknownCount, 0);
+  assert.match(conv.messages.at(-1)!.text, /cbot AI assistant/);
+
+  s = receiveMessage(s, "c1", "kichu ekta chai", t0 + 60000);
+  s = flushBatch(s, seedBrain, "c1", t0 + 75000);
+  s = receiveMessage(s, "c1", "bujhlam na xyz", t0 + 90000);
+  s = flushBatch(s, seedBrain, "c1", t0 + 105000);
+  conv = s.conversations.find((c) => c.id === "c1")!;
   assert.equal(conv.mode, "human");
-  assert.equal(conv.status, "needs-you");
-  assert.ok(conv.autoRevertAt);
+  assert.match(conv.messages.at(-1)!.text, /handover/);
+});
+test("explicit human mode stops AI", () => {
+  let s = seedEngine(t0);
+  s = receiveMessage(s, "c1", "human er sathe kotha bolbo", t0);
+  s = flushBatch(s, seedBrain, "c1", t0 + BATCH_MS);
+  let conv = s.conversations.find((c) => c.id === "c1")!;
+  assert.equal(conv.mode, "human"); assert.ok(conv.autoRevertAt);
   const credits = s.credits;
   s = receiveMessage(s, "c1", "earbuds dam koto?", t0 + 30000);
   s = flushBatch(s, seedBrain, "c1", t0 + 45000);

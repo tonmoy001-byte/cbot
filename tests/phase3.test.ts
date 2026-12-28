@@ -110,3 +110,23 @@ test("handler: message wires into engine, reply attempt not_configured, duplicat
   assert.equal(cr.action, "comment_private-reply");
   assert.equal(cr.send?.error, "not_configured");
 });
+
+test("handler sequence: hi then earbuds both reply, no handover lock", async () => {
+  const sent: string[] = [];
+  const adapter = new MetaChannelAdapter(getMetaConfig({ PAGE_ACCESS_TOKEN: "t" }), async (_url, init) => {
+    sent.push(JSON.parse(init.body).message.text);
+    return { ok: true, status: 200, json: async () => ({ message_id: `mid.${sent.length}` }) };
+  });
+  const dedupe = new Dedupe();
+  const mk = (mid: string, text: string) => parseWebhook({ entry: [{ id: "page1", messaging: [
+    { sender: { id: "u100" }, timestamp: Date.now(), message: { mid, text } },
+  ] }] })[0];
+  let r = await handleMetaEvent(mk("s1", "hi"), { engine: seedEngine(), adapter, dedupe, flushNow: true });
+  assert.equal(r.action, "replied");
+  r = await handleMetaEvent(mk("s2", "hi, earbuds dam koto"), { engine: r.engine, adapter, dedupe, flushNow: true });
+  assert.equal(r.action, "replied");
+  assert.equal(sent.length, 2);
+  assert.match(sent[0], /cbot AI assistant/);
+  assert.match(sent[1], /৳1,450, stock 18/);
+  assert.equal(r.engine.conversations.find((c) => c.id === "meta-u100")!.mode, "ai");
+});

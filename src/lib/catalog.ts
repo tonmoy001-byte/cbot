@@ -63,13 +63,31 @@ export function quote(product: Product, qty: number, rule: DeliveryRule | null, 
   return { subtotal, delivery, discount, cap, total: delivery === null ? null : subtotal + delivery - discount };
 }
 
-export type Answer = { text: string; source: "saved-reply" | "mock-ai" | "handover"; lang: Lang; mockCredit: number; facts: string[] };
+export type Answer = { text: string; source: "saved-reply" | "mock-ai" | "clarify" | "handover"; lang: Lang; mockCredit: number; facts: string[] };
+
+const GREETING = /^(hi+|hello|hey|salam|assalamu alaikum|assalamualaikum|আসসালামু আলাইকুম|হাই|হ্যালো)( bhai| apu| vai)?[!.?\s]*$/i;
+const HUMAN_REQUEST = /\b(human|agent|manush|owner|malik)\b|মানুষ|মালিক|human er sathe|manusher sathe/i;
+const ANGRY = /\b(angry|complaint|ovijog|rag|birokto|faltu|baje service|khub kharap)\b|অভিযোগ|রাগ|বিরক্ত/i;
+const ORDER_INTENT = /\b(order|kinte chai|kinbo|lagbe|nibo|confirm korte chai)\b|অর্ডার|কিনতে চাই|লাগবে/i;
 
 export function answer(query: string, brain: Brain): Answer {
   const lang = detectLang(query);
+  const n = normalize(query);
+  // Pure greeting is a free saved reply — never a catalog no-match/handover.
+  // Greeting + product ("hi, earbuds dam koto") falls through to product match.
+  if (GREETING.test(n)) {
+    return {
+      text: lang === "bn"
+        ? "আসসালামু আলাইকুম! আমি cbot AI সহকারী। কোন product-এর দাম বা stock জানতে চান? যেমন: earbuds, charger, phone stand, T-shirt।"
+        : "Assalamu alaikum! Ami cbot AI assistant. Kon product er dam ba stock jante chan? Example: earbuds, charger, phone stand, T-shirt.",
+      source: "saved-reply", lang, mockCredit: 0, facts: ["saved:greeting"],
+    };
+  }
+  if (HUMAN_REQUEST.test(n) || ANGRY.test(n)) {
+    return { text: "Thik ache, human agent er kache handover korchi. Ektu opekkha korun — human ekhanei reply diben.", source: "handover", lang, mockCredit: 1, facts: [ANGRY.test(n) ? "angry-or-complaint" : "explicit-human-request"] };
+  }
   const saved = matchSavedReply(query, brain);
   if (saved) return { text: saved.answer, source: "saved-reply", lang, mockCredit: 0, facts: [`saved:${saved.trigger}`] };
-  const n = normalize(query);
   const product = findProduct(query, brain);
   const rule = findDelivery(query, brain);
   const discountReq = Number((n.match(/(\d+)\s*(taka|tk|৳)?\s*(discount|char|ছাড়)/) ?? n.match(/discount\s*(\d+)/) ?? [])[1] ?? 0);
@@ -90,19 +108,27 @@ export function answer(query: string, brain: Brain): Answer {
         ? { text: `${product.name} size ${size.label} ache — stock ${size.stock}, dam ${bdt(product.priceBdt)}.`, source: "mock-ai", lang, mockCredit: 1, facts: [`stock:${size.label}=${size.stock}`] }
         : { text: `Sorry, ${product.name} size ${size.label} stock e nai (0). Onno size dekhte paren: ${product.variants.filter((v) => v.stock > 0).map((v) => `${v.label} (${v.stock})`).join(", ") || "none"}. Ami stock invent korbo na.`, source: "mock-ai", lang, mockCredit: 1, facts: [`stock:${size.label}=0`] };
     }
-    if (product.stock <= 0) return { text: `${product.name} ekhon stock out (0). Dam chilo ${bdt(product.priceBdt)}. Restock hole janabo — human ke handover korte pari.`, source: "mock-ai", lang, mockCredit: 1, facts: ["stock:0"] };
+    if (product.stock <= 0) return { text: `${product.name} ekhon stock out (0). Dam chilo ${bdt(product.priceBdt)}. Restock hole janabo — chaile onno product dekhte paren.`, source: "mock-ai", lang, mockCredit: 1, facts: ["stock:0"] };
+    if (ORDER_INTENT.test(n)) {
+      const q = quote(product, qty, rule, discountReq, brain);
+      const total = rule ? ` Delivery (${rule.zone}) ${q.delivery === 0 ? "free" : bdt(q.delivery!)}, total ${bdt(q.total!)}.` : " Delivery zone (Dhaka / outside Dhaka) bolle total confirm korbo.";
+      return { text: `Order korte paren: ${product.name} — ${bdt(product.priceBdt)}, stock ${product.stock}.${total} Confirm korte name, phone (01XXXXXXXXX), full address din.`, source: "mock-ai", lang, mockCredit: 1, facts: [`price:${product.priceBdt}`, `stock:${product.stock}`, "order-intent"] };
+    }
     const intro = lang === "bn" ? "হ্যাঁ, আছে।" : lang === "banglish" ? "Hya, ache." : "Yes, in stock.";
     return { text: `${intro} ${product.name} — ${bdt(product.priceBdt)}, stock ${product.stock}${product.variants.length ? ` (${product.variants.map((v) => `${v.label}: ${v.stock}`).join(", ")})` : ""}. Order korte chaile name, phone, address din.`, source: "mock-ai", lang, mockCredit: 1, facts: [`price:${product.priceBdt}`, `stock:${product.stock}`] };
   }
   const knowledge = brain.knowledge.find((k) => k.keywords.some((w) => n.includes(normalize(w))));
   if (knowledge) return { text: knowledge.answer, source: "mock-ai", lang, mockCredit: 1, facts: [`knowledge:${knowledge.id}`] };
-  if (/(iphone|laptop|watch|shoe|juta|phone kin)/.test(n)) return { text: "Ei product amader demo catalog e nai, tai dam/stock bolte parbo na. Catalog er product list chaile bolun, ba human er kache handover kori.", source: "handover", lang, mockCredit: 1, facts: ["unknown-product"] };
-  return { text: "Bujhte parini / catalog e pelam na. Product er nam bolun, ba human agent er kache handover kori. Ami guess kore dam bolbo na.", source: "handover", lang, mockCredit: 1, facts: ["no-match"] };
+  if (ORDER_INTENT.test(n)) return { text: "Order korte chaichen bujhlam. Kon product ta lagbe bolun — earbuds, charger, phone stand, na T-shirt? Product confirm hole name, phone, address nibo.", source: "clarify", lang, mockCredit: 0, facts: ["order-product-clarify"] };
+  if (/(iphone|laptop|watch|shoe|juta|phone kin)/.test(n)) return { text: "Ei product amader demo catalog e nai, tai dam/stock guess kore bolbo na. Catalog e ache: earbuds, charger, phone stand, T-shirt — kontar details chan? Human lagle bolun 'human'.", source: "clarify", lang, mockCredit: 0, facts: ["unknown-product"] };
+  return { text: "Bujhte parini. Kon product er dam/stock jante chan bolun — earbuds, charger, phone stand, na T-shirt? Human lagle bolun 'human'.", source: "clarify", lang, mockCredit: 0, facts: ["no-match"] };
 }
 
 export function answerHealth(brain: Brain) {
   const checks = [
-    { name: "Unknown product not invented", pass: answer("iPhone price koto?", brain).source === "handover" },
+    { name: "Unknown product not invented, clarifies", pass: answer("iPhone price koto?", brain).source === "clarify" && !/৳\d/.test(answer("iPhone price koto?", brain).text) },
+    { name: "Greeting saved reply free", pass: answer("hi", brain).source === "saved-reply" && answer("hi", brain).mockCredit === 0 },
+    { name: "Greeting plus earbuds grounded", pass: answer("hi, earbuds dam koto", brain).text.includes("৳1,450") },
     { name: "Out-of-stock size honest", pass: answer("T-shirt L size ache?", brain).text.includes("stock e nai") },
     { name: "Discount capped in code", pass: cappedDiscount(500, brain).discount <= cappedDiscount(500, brain).cap && answer("earbuds 500 taka discount total dhaka", brain).text.includes("max cap") },
     { name: "Delivery total maths", pass: quote(brain.products[0], 1, brain.delivery[0], 0, brain).total === 1510 },

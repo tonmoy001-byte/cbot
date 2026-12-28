@@ -7,13 +7,14 @@ export type Conversation = {
   id: string; customer: string; channel: "Messenger (simulated)";
   mode: Mode; status: ConvStatus; unread: number; messages: Message[];
   pendingIds: string[]; batchDueAt: number | null; autoRevertAt: number | null; handoverReason?: string;
+  unknownCount?: number;
 };
 export type Order = {
   id: string; conversationId: string; customer: string; phone: string; address: string;
   productName: string; qty: number; subtotal: number; delivery: number; discount: number; total: number;
   zone: string; status: "pending" | "confirmed" | "shipped" | "delivered" | "cancelled"; at: number;
 };
-export type LedgerLine = { id: string; type: "ai-reply" | "saved-reply" | "failed-ai" | "handover" | "photo-match" | "voice-note" | "media-failed" | "topup"; credits: number; balanceAfter: number; note: string; at: number };
+export type LedgerLine = { id: string; type: "ai-reply" | "saved-reply" | "clarify" | "failed-ai" | "handover" | "photo-match" | "voice-note" | "media-failed" | "topup"; credits: number; balanceAfter: number; note: string; at: number };
 export type FeedItem = { id: string; kind: "notification" | "activity"; text: string; at: number };
 export type EngineState = {
   conversations: Conversation[]; orders: Order[]; ledger: LedgerLine[]; feed: FeedItem[];
@@ -84,29 +85,38 @@ export function flushBatch(s: EngineState, brain: Brain, convId: string, now = D
     next = patchConv(next, convId, (c) => ({ ...c, messages: [...c.messages, { id: id("m"), from: "system", text: "Assistant stopped (trial/credit state, demo toggle). No reply sent, no credit charged.", at: now }] }));
     return feed(next, "notification", "Assistant stopped: message waiting, no reply, no charge.", now);
   }
-  if (conv.mode === "human") {
+  // Legacy bug: simple no-match used to lock human mode and silence later
+  // product questions. Those handovers (and expired timers) resume AI here.
+  const legacyUnknownHandover = conv.mode === "human" && /no-match|unknown-product/.test(conv.handoverReason ?? "");
+  const timerExpired = conv.mode === "human" && conv.autoRevertAt !== null && now >= conv.autoRevertAt;
+  const effectiveMode = legacyUnknownHandover || timerExpired ? "ai" : conv.mode;
+  if (effectiveMode === "human") {
     const next = clear(s, { status: "needs-you" });
     return feed(next, "notification", `${conv.customer} wrote during human mode — AI stayed silent, no charge.`, now);
   }
-  const r = answer(joined, brain);
-  if (opts.failAi && r.source !== "saved-reply") {
+  let r = answer(joined, brain);
+  const unknownCount = r.source === "clarify" ? (conv.unknownCount ?? 0) + 1 : 0;
+  if (r.source === "clarify" && unknownCount >= 2) {
+    r = { text: "Dui bar bujhte parini, tai human agent er kache handover korchi. Human ekhanei reply diben.", source: "handover", lang: r.lang, mockCredit: 1, facts: ["repeated-unknown"] };
+  }
+  if (opts.failAi && r.source !== "saved-reply" && r.source !== "clarify") {
     let next = clear(s, { status: "needs-you" });
     next = { ...next, ledger: [{ id: id("l"), type: "failed-ai", credits: 0, balanceAfter: next.credits, note: "AI job failed (simulated) — not charged", at: now }, ...next.ledger] };
     next = patchConv(next, convId, (c) => ({ ...c, messages: [...c.messages, { id: id("m"), from: "system", text: "AI job failed (simulated). No credit charged. Human notified.", at: now }] }));
     return feed(next, "notification", "AI job failed (simulated), 0 credit charged.", now);
   }
-  const charge = r.source === "saved-reply" ? 0 : AI_REPLY_CREDIT;
+  const charge = r.source === "saved-reply" || r.source === "clarify" ? 0 : AI_REPLY_CREDIT;
   if (charge > 0 && s.credits < charge) {
     let next = clear(s, { status: "needs-you" });
     next = patchConv(next, convId, (c) => ({ ...c, messages: [...c.messages, { id: id("m"), from: "system", text: "No credits left (demo). Assistant cannot reply. No charge.", at: now }] }));
     return feed(next, "notification", "Out of credits (demo): no reply, no charge.", now);
   }
   let next: EngineState = { ...s, credits: s.credits - charge };
-  next = { ...next, ledger: [{ id: id("l"), type: r.source === "saved-reply" ? "saved-reply" : r.source === "handover" ? "handover" : "ai-reply", credits: charge, balanceAfter: next.credits, note: `${pending.length} message(s) batched → 1 reply (${r.source})`, at: now }, ...next.ledger] };
+  next = { ...next, ledger: [{ id: id("l"), type: r.source === "saved-reply" ? "saved-reply" : r.source === "clarify" ? "clarify" : r.source === "handover" ? "handover" : "ai-reply", credits: charge, balanceAfter: next.credits, note: `${pending.length} message(s) batched → 1 reply (${r.source})`, at: now }, ...next.ledger] };
   const isHandover = r.source === "handover";
   next = clear(next, isHandover
-    ? { mode: "human", status: "needs-you", autoRevertAt: now + 30 * 60_000, handoverReason: r.facts.join(", ") }
-    : { status: "open" });
+    ? { mode: "human", status: "needs-you", autoRevertAt: now + 30 * 60_000, handoverReason: r.facts.join(", "), unknownCount: 0 }
+    : { mode: "ai", status: "open", autoRevertAt: null, handoverReason: undefined, unknownCount });
   next = patchConv(next, convId, (c) => ({ ...c, messages: [...c.messages, { id: id("m"), from: "cbot", text: r.text, at: now, meta: `${r.source} · ${r.lang} · credit ${charge} · AI disclosed (demo)` }] }));
   next = feed(next, "activity", `Reply sent (${r.source}), credit ${charge}, balance ${next.credits}.`, now);
   if (isHandover) next = feed(next, "notification", `Handover to human: ${conv.customer} (${r.facts.join(", ")}). Auto-revert in 30 min.`, now);
