@@ -1,0 +1,33 @@
+generator client { provider = "prisma-client-js" }
+datasource db { provider = "postgresql" url = env("DATABASE_URL") directUrl = env("DIRECT_URL") }
+
+enum Role { OWNER ADMIN AGENT VIEWER }
+enum ChannelType { MESSENGER INSTAGRAM WHATSAPP WEBSITE TIKTOK }
+enum ConversationMode { AI HUMAN }
+enum OrderStatus { DRAFT CONFIRMED SHIPPED DELIVERED CANCELLED RETURNED }
+enum CreditType { TRIAL TOPUP REPLY PHOTO VOICE INDEXING REFUND }
+
+model User { id String @id @default(cuid()) email String @unique name String? memberships Membership[] createdAt DateTime @default(now()) }
+model Workspace { id String @id @default(cuid()) name String memberships Membership[] business BusinessProfile? channels Channel[] products Product[] categories Category[] customers Customer[] conversations Conversation[] orders Order[] leads Lead[] bookings Booking[] tickets Ticket[] notifications Notification[] activities Activity[] creditAccount CreditAccount? agentInstructions AgentInstruction[] createdAt DateTime @default(now()) }
+model Membership { id String @id @default(cuid()) userId String workspaceId String role Role @default(AGENT) user User @relation(fields:[userId],references:[id]) workspace Workspace @relation(fields:[workspaceId],references:[id]) @@unique([userId,workspaceId]) }
+model BusinessProfile { id String @id @default(cuid()) workspaceId String @unique type String phone String? address String? hours String? paymentNote String? description String? workspace Workspace @relation(fields:[workspaceId],references:[id]) }
+model Channel { id String @id @default(cuid()) workspaceId String type ChannelType externalId String tokenRef String? aiEnabled Boolean @default(false) waitSeconds Int @default(15) workspace Workspace @relation(fields:[workspaceId],references:[id]) conversations Conversation[] @@unique([workspaceId,type,externalId]) }
+model Customer { id String @id @default(cuid()) workspaceId String name String? phone String? externalId String? workspace Workspace @relation(fields:[workspaceId],references:[id]) conversations Conversation[] orders Order[] }
+model Conversation { id String @id @default(cuid()) workspaceId String channelId String customerId String mode ConversationMode @default(AI) status String @default("open") assignedTo String? lastCustomerAt DateTime? windowExpiresAt DateTime? workspace Workspace @relation(fields:[workspaceId],references:[id]) channel Channel @relation(fields:[channelId],references:[id]) customer Customer @relation(fields:[customerId],references:[id]) messages Message[] }
+model Message { id String @id @default(cuid()) conversationId String direction String type String body String? transcript String? attachmentRef String? providerMessageId String? @unique conversation Conversation @relation(fields:[conversationId],references:[id]) createdAt DateTime @default(now()) }
+model Category { id String @id @default(cuid()) workspaceId String name String workspace Workspace @relation(fields:[workspaceId],references:[id]) products Product[] }
+model Product { id String @id @default(cuid()) workspaceId String categoryId String? sku String name String priceBdt Int stock Int @default(0) photos Json? variants Json? workspace Workspace @relation(fields:[workspaceId],references:[id]) category Category? @relation(fields:[categoryId],references:[id]) @@unique([workspaceId,sku]) }
+model KnowledgeEntry { id String @id @default(cuid()) workspaceId String question String answer String }
+model SavedReply { id String @id @default(cuid()) workspaceId String trigger String answer String }
+model DeliveryRule { id String @id @default(cuid()) workspaceId String zone String chargeBdt Int freeAboveBdt Int? }
+model Offer { id String @id @default(cuid()) workspaceId String code String maxDiscountBdt Int active Boolean @default(true) }
+model Order { id String @id @default(cuid()) workspaceId String customerId String? status OrderStatus @default(DRAFT) items Json subtotalBdt Int deliveryBdt Int discountBdt Int totalBdt Int name String? phone String? address String? workspace Workspace @relation(fields:[workspaceId],references:[id]) customer Customer? @relation(fields:[customerId],references:[id]) createdAt DateTime @default(now()) }
+model Lead { id String @id @default(cuid()) workspaceId String name String? phone String? note String? workspace Workspace @relation(fields:[workspaceId],references:[id]) }
+model Booking { id String @id @default(cuid()) workspaceId String name String? phone String? startsAt DateTime? note String? workspace Workspace @relation(fields:[workspaceId],references:[id]) }
+model Ticket { id String @id @default(cuid()) workspaceId String category String status String @default("open") workspace Workspace @relation(fields:[workspaceId],references:[id]) }
+model Notification { id String @id @default(cuid()) workspaceId String type String body String readAt DateTime? workspace Workspace @relation(fields:[workspaceId],references:[id]) createdAt DateTime @default(now()) }
+model Activity { id String @id @default(cuid()) workspaceId String type String body String workspace Workspace @relation(fields:[workspaceId],references:[id]) createdAt DateTime @default(now()) }
+model CreditAccount { id String @id @default(cuid()) workspaceId String @unique balance Int @default(0) trialEndsAt DateTime? workspace Workspace @relation(fields:[workspaceId],references:[id]) ledger CreditLedger[] }
+model CreditLedger { id String @id @default(cuid()) accountId String type CreditType credits Int balanceAfter Int refId String? account CreditAccount @relation(fields:[accountId],references:[id]) createdAt DateTime @default(now()) }
+model AgentInstruction { id String @id @default(cuid()) workspaceId String version Int status String voiceStyle String? disclosure String workspace Workspace @relation(fields:[workspaceId],references:[id]) }
+model UsageEvent { id String @id @default(cuid()) workspaceId String type String refId String? createdAt DateTime @default(now()) }

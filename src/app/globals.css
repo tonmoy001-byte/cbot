@@ -1,0 +1,14 @@
+/* Hallmark stamp: cbot Phase 0, modern-minimal, custom tokens, zero-key. Critique: no invented metrics, demo state labelled. */
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+:root{
+  --paper:#f6f1e7; --ink:#17231c; --moss:#175c3a; --signal:#d97706;
+  --line:#ddd2bd; --card:#fffdf7; --muted:#5d6a61;
+  --font-sans: ui-sans-system, system-ui, "Noto Sans Bengali", "Hind Siliguri", sans-serif;
+}
+html,body{overflow-x:clip;background:var(--paper);color:var(--ink);font-family:var(--font-sans)}
+*{box-sizing:border-box}
+:focus-visible{outline:3px solid var(--signal);outline-offset:2px}
+a,button{transition:background-color .18s ease,color .18s ease,border-color .18s ease}
+@media (prefers-reduced-motion: reduce){*{transition:none!important;animation:none!important}}
