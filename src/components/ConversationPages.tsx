@@ -6,6 +6,7 @@ import {
   seedEngine, setMode, setOrderStatus, type EngineState, type Order,
 } from "@/lib/conversation";
 import { MockMediaAdapters, processPhoto, processVoice } from "@/lib/media";
+import { normalizeEngine, usageCsv } from "@/lib/billing";
 
 function useEngine() {
   const [state, setState] = useState<EngineState>(() => seedEngine());
@@ -14,7 +15,7 @@ function useEngine() {
   useEffect(() => {
     try {
       const raw = localStorage.getItem("cbot-engine-v1");
-      if (raw) setState(JSON.parse(raw));
+      if (raw) setState(normalizeEngine(JSON.parse(raw)));
       const b = localStorage.getItem("cbot-brain-v1");
       if (b) setBrain(JSON.parse(b));
     } catch {}
@@ -174,22 +175,23 @@ export function OrdersPage() {
 }
 
 export function LedgerPage() {
-  const { state, save, mounted } = useEngine();
+  const { state, mounted } = useEngine();
   if (!mounted) return <Note>Loading demo ledger…</Note>;
   return <div className="mt-6 space-y-4">
-    <Note>Demo credit ledger. 1 credit = ৳1 proposed. Saved reply 0, AI reply 1, photo job 2, voice job 3, failed/stopped 0. No payment/top-up connected (Phase 5).</Note>
+    <Note>Demo credit ledger. 1 credit = ৳1 proposed. Saved reply 0, AI reply 1, photo job 2, voice job 3, failed/stopped 0. Top-up on Billing page (Phase 5, credential-gated).</Note>
     <section className={`${card} flex flex-wrap items-center gap-4`}>
       <div><p className="text-sm text-muted">Balance</p><p className="text-4xl font-black">{state.credits} credits</p></div>
       <div><p className="text-sm text-muted">Trial</p><p className="text-xl font-bold">{state.trialDaysLeft} days left (demo)</p></div>
       <div><p className="text-sm text-muted">Assistant</p><p className="text-xl font-bold">{state.assistantStopped ? "Stopped" : "On"} (demo)</p></div>
-      <button className={ghost} onClick={() => save({ ...state, credits: state.credits + 200 })}>Add 200 demo credits (no payment)</button>
+      <a className={ghost} href="/dashboard/billing">Top up credits</a>
+      <button className={ghost} onClick={() => { const blob = new Blob([usageCsv(state.ledger)], { type: "text/csv" }); const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = "cbot-usage.csv"; a.click(); URL.revokeObjectURL(a.href); }}>Download usage CSV</button>
     </section>
     <section className={card}><h2 className="text-xl font-bold">Usage lines</h2>
       {state.ledger.length === 0 && <p className="mt-3 text-sm text-muted">No usage yet. Send a simulated message in Inbox and flush the batch.</p>}
       <ul className="mt-3 space-y-2 text-sm">{state.ledger.map((l) =>
         <li key={l.id} className="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-paper p-3">
           <span className="min-w-0"><b>{l.type}</b> · {l.note}<span className="block text-xs text-muted">{new Date(l.at).toLocaleString()}</span></span>
-          <span className="font-bold">−{l.credits} · balance {l.balanceAfter}</span>
+          <span className="font-bold">{l.type === "topup" ? "+" : "−"}{l.credits} · balance {l.balanceAfter}</span>
         </li>)}</ul></section>
     <section className={card}><h2 className="text-xl font-bold">Activity + notifications</h2>
       <ul className="mt-3 space-y-2 text-sm">{state.feed.map((f) =>

@@ -13,11 +13,15 @@ export type Order = {
   productName: string; qty: number; subtotal: number; delivery: number; discount: number; total: number;
   zone: string; status: "pending" | "confirmed" | "shipped" | "delivered" | "cancelled"; at: number;
 };
-export type LedgerLine = { id: string; type: "ai-reply" | "saved-reply" | "failed-ai" | "handover" | "photo-match" | "voice-note" | "media-failed"; credits: number; balanceAfter: number; note: string; at: number };
+export type LedgerLine = { id: string; type: "ai-reply" | "saved-reply" | "failed-ai" | "handover" | "photo-match" | "voice-note" | "media-failed" | "topup"; credits: number; balanceAfter: number; note: string; at: number };
 export type FeedItem = { id: string; kind: "notification" | "activity"; text: string; at: number };
 export type EngineState = {
   conversations: Conversation[]; orders: Order[]; ledger: LedgerLine[]; feed: FeedItem[];
   credits: number; assistantStopped: boolean; trialDaysLeft: number;
+  // Phase 5 billing (optional for state saved by earlier phases)
+  topups?: import("./billing").TopupOrder[];
+  lowBalanceThreshold?: number; lowBalanceAlerted?: boolean;
+  trialEndsAt?: number | null; hasPaidTopup?: boolean; addonInterest?: string[];
 };
 export const BATCH_MS = 15_000;
 export const AI_REPLY_CREDIT = 1;
@@ -28,7 +32,7 @@ const feed = (s: EngineState, kind: FeedItem["kind"], text: string, at: number) 
 
 export function seedEngine(now = Date.now()): EngineState {
   return {
-    credits: 50, assistantStopped: false, trialDaysLeft: 7,
+    credits: 50, assistantStopped: false, trialDaysLeft: 7, topups: [], lowBalanceThreshold: 20, lowBalanceAlerted: false, trialEndsAt: now + 7 * 86400_000, hasPaidTopup: false, addonInterest: [],
     conversations: [
       { id: "c1", customer: "Rahim (demo customer)", channel: "Messenger (simulated)", mode: "ai", status: "open", unread: 1,
         messages: [{ id: "m1", from: "customer", text: "Assalamu alaikum, earbuds dam koto?", at: now - 60_000 }],

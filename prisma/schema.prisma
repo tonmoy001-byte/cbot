@@ -8,7 +8,7 @@ enum OrderStatus { DRAFT CONFIRMED SHIPPED DELIVERED CANCELLED RETURNED }
 enum CreditType { TRIAL TOPUP REPLY PHOTO VOICE INDEXING REFUND }
 
 model User { id String @id @default(cuid()) email String @unique name String? memberships Membership[] createdAt DateTime @default(now()) }
-model Workspace { id String @id @default(cuid()) name String memberships Membership[] business BusinessProfile? channels Channel[] products Product[] categories Category[] customers Customer[] conversations Conversation[] orders Order[] leads Lead[] bookings Booking[] tickets Ticket[] notifications Notification[] activities Activity[] creditAccount CreditAccount? agentInstructions AgentInstruction[] createdAt DateTime @default(now()) }
+model Workspace { id String @id @default(cuid()) name String memberships Membership[] business BusinessProfile? channels Channel[] products Product[] categories Category[] customers Customer[] conversations Conversation[] orders Order[] leads Lead[] bookings Booking[] tickets Ticket[] notifications Notification[] activities Activity[] creditAccount CreditAccount? topups TopupOrder[] agentInstructions AgentInstruction[] createdAt DateTime @default(now()) }
 model Membership { id String @id @default(cuid()) userId String workspaceId String role Role @default(AGENT) user User @relation(fields:[userId],references:[id]) workspace Workspace @relation(fields:[workspaceId],references:[id]) @@unique([userId,workspaceId]) }
 model BusinessProfile { id String @id @default(cuid()) workspaceId String @unique type String phone String? address String? hours String? paymentNote String? description String? workspace Workspace @relation(fields:[workspaceId],references:[id]) }
 model Channel { id String @id @default(cuid()) workspaceId String type ChannelType externalId String tokenRef String? aiEnabled Boolean @default(false) waitSeconds Int @default(15) workspace Workspace @relation(fields:[workspaceId],references:[id]) conversations Conversation[] @@unique([workspaceId,type,externalId]) }
@@ -31,3 +31,6 @@ model CreditAccount { id String @id @default(cuid()) workspaceId String @unique 
 model CreditLedger { id String @id @default(cuid()) accountId String type CreditType credits Int balanceAfter Int refId String? account CreditAccount @relation(fields:[accountId],references:[id]) createdAt DateTime @default(now()) }
 model AgentInstruction { id String @id @default(cuid()) workspaceId String version Int status String voiceStyle String? disclosure String workspace Workspace @relation(fields:[workspaceId],references:[id]) }
 model UsageEvent { id String @id @default(cuid()) workspaceId String type String refId String? createdAt DateTime @default(now()) }
+
+enum TopupStatus { PENDING PAID FAILED EXPIRED }
+model TopupOrder { id String @id @default(cuid()) workspaceId String credits Int amountBdt Int method String status TopupStatus @default(PENDING) providerRef String? paymentId String? expiresAt DateTime paidAt DateTime? workspace Workspace @relation(fields:[workspaceId],references:[id]) createdAt DateTime @default(now()) @@unique([providerRef]) }
