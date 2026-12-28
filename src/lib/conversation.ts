@@ -13,7 +13,7 @@ export type Order = {
   productName: string; qty: number; subtotal: number; delivery: number; discount: number; total: number;
   zone: string; status: "pending" | "confirmed" | "shipped" | "delivered" | "cancelled"; at: number;
 };
-export type LedgerLine = { id: string; type: "ai-reply" | "saved-reply" | "failed-ai" | "handover"; credits: number; balanceAfter: number; note: string; at: number };
+export type LedgerLine = { id: string; type: "ai-reply" | "saved-reply" | "failed-ai" | "handover" | "photo-match" | "voice-note" | "media-failed"; credits: number; balanceAfter: number; note: string; at: number };
 export type FeedItem = { id: string; kind: "notification" | "activity"; text: string; at: number };
 export type EngineState = {
   conversations: Conversation[]; orders: Order[]; ledger: LedgerLine[]; feed: FeedItem[];

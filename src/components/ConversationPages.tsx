@@ -5,6 +5,7 @@ import {
   autoRevert, createOrder, flushBatch, humanReply, markDone, markRead, receiveMessage,
   seedEngine, setMode, setOrderStatus, type EngineState, type Order,
 } from "@/lib/conversation";
+import { MockMediaAdapters, processPhoto, processVoice } from "@/lib/media";
 
 function useEngine() {
   const [state, setState] = useState<EngineState>(() => seedEngine());
@@ -62,6 +63,9 @@ export function InboxPage() {
   const active = state.conversations.find((c) => c.id === activeId) ?? state.conversations[0];
   const countdown = active?.batchDueAt ? Math.max(0, Math.ceil((active.batchDueAt - now) / 1000)) : null;
   const sendSim = (text: string) => { if (!text.trim() || !active) return; save(receiveMessage(state, active.id, text.trim())); setSim(""); };
+  const mockMedia = new MockMediaAdapters();
+  const sendPhoto = async (label: string) => { if (!active) return; const r = await processPhoto(state, brain, active.id, { mockLabel: label }, mockMedia.vision); save(r.state); };
+  const sendVoice = async (label: string) => { if (!active) return; const r = await processVoice(state, brain, active.id, { mockLabel: label }, mockMedia.stt); save(r.state); };
   const placeOrder = () => {
     const r = createOrder(state, brain, { conversationId: active.id, productId: order.productId, qty: Number(order.qty) || 1, zone: order.zone, discountReq: Number(order.discountReq) || 0, name: order.name, phone: order.phone, address: order.address });
     if (r.error) { setOrderMsg(r.error); return; }
@@ -71,7 +75,7 @@ export function InboxPage() {
   if (!mounted) return <Note>Loading demo inbox…</Note>;
   if (!active) return <Note>No conversations.</Note>;
   return <div className="mt-6 min-w-0 space-y-4">
-    <Note>Phase 2 simulated Messenger only. No real Page connected. Messages batch for 15 seconds, saved replies are free, AI reply charges 1 demo credit, failed/stopped/human = no charge. State saves in this browser.</Note>
+    <Note>Phase 2–4 simulated Messenger only (photo/voice = labelled mock providers). No real Page connected. Messages batch for 15 seconds, saved replies are free, AI reply charges 1 demo credit, failed/stopped/human = no charge. State saves in this browser.</Note>
     <section className={`${card} flex flex-wrap items-center gap-3 text-sm`}>
       <b>Credits: {state.credits}</b><span className="text-muted">Trial {state.trialDaysLeft} days (demo)</span>
       <span className={`rounded-full px-2 py-1 text-xs font-bold ${state.assistantStopped ? "bg-signal text-white" : "bg-paper"}`}>{state.assistantStopped ? "Assistant STOPPED (demo)" : "Assistant on (demo)"}</span>
@@ -116,6 +120,17 @@ export function InboxPage() {
         <h3 className="mt-5 font-bold">Simulate customer message</h3>
         <div className="mt-2 flex flex-wrap gap-2">{["earbuds dam koto?", "delivery time koto?", "iPhone price koto?", "T-shirt L size ache?", "warranty ache?"].map((s) =>
           <button key={s} className={ghost} onClick={() => sendSim(s)}>{s}</button>)}</div>
+        <h3 className="mt-5 font-bold">Simulate photo / voice (mock providers, labelled)</h3>
+        <p className="mt-1 text-sm text-muted">Photo job 2 credits, voice job 3 credits, failed job 0. Low-confidence photo hands over without naming a product. Voice reply is text — no TTS.</p>
+        <div className="mt-2 flex flex-wrap gap-2">
+          <button className={ghost} onClick={() => sendPhoto("earbuds photo")}>📷 Photo: earbuds</button>
+          <button className={ghost} onClick={() => sendPhoto("blurry photo")}>📷 Photo: blurry (low confidence)</button>
+          <button className={ghost} onClick={() => sendPhoto("unknown shoe photo")}>📷 Photo: unknown product</button>
+          <button className={ghost} onClick={() => sendPhoto("fail photo")}>📷 Photo: provider fails</button>
+          <button className={ghost} onClick={() => sendVoice("voice price")}>🎙️ Voice: dam koto?</button>
+          <button className={ghost} onClick={() => sendVoice("voice order")}>🎙️ Voice: full order</button>
+          <button className={ghost} onClick={() => sendVoice("voice fail")}>🎙️ Voice: STT fails</button>
+        </div>
         <div className="mt-3 flex gap-2"><input className={input} placeholder="Customer message (simulated)" value={sim} onChange={(e) => setSim(e.target.value)} onKeyDown={(e) => e.key === "Enter" && sendSim(sim)} /><button className={btn} onClick={() => sendSim(sim)}>Receive</button></div>
         {active.mode === "human" && <div className="mt-3 flex gap-2"><input className={input} placeholder="Human reply (simulated send)" value={human} onChange={(e) => setHuman(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && human.trim()) { save(humanReply(state, active.id, human.trim())); setHuman(""); } }} />
           <button className={btn} onClick={() => { if (human.trim()) { save(humanReply(state, active.id, human.trim())); setHuman(""); } }}>Reply as human</button></div>}
@@ -162,7 +177,7 @@ export function LedgerPage() {
   const { state, save, mounted } = useEngine();
   if (!mounted) return <Note>Loading demo ledger…</Note>;
   return <div className="mt-6 space-y-4">
-    <Note>Demo credit ledger. 1 credit = ৳1 proposed. Saved reply 0, AI reply 1, failed/stopped 0. No payment/top-up connected (Phase 5).</Note>
+    <Note>Demo credit ledger. 1 credit = ৳1 proposed. Saved reply 0, AI reply 1, photo job 2, voice job 3, failed/stopped 0. No payment/top-up connected (Phase 5).</Note>
     <section className={`${card} flex flex-wrap items-center gap-4`}>
       <div><p className="text-sm text-muted">Balance</p><p className="text-4xl font-black">{state.credits} credits</p></div>
       <div><p className="text-sm text-muted">Trial</p><p className="text-xl font-bold">{state.trialDaysLeft} days left (demo)</p></div>

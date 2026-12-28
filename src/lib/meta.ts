@@ -1,6 +1,7 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { seedBrain, type Brain } from "./catalog";
 import { flushBatch, receiveMessage, seedEngine, type EngineState } from "./conversation";
+import { downloadAttachment, processPhoto, processVoice, type MediaAdapters, type MediaConfig } from "./media";
 
 /**
  * Phase 3 — Meta Messenger channel code, credential-gated, fail-closed.
@@ -210,6 +211,7 @@ export function commentDecision(text: string, rules: CommentRules = defaultComme
 export type HandlerDeps = {
   engine: EngineState; brain?: Brain; adapter: ChannelAdapter; dedupe: Dedupe;
   commentRules?: CommentRules; now?: number; flushNow?: boolean;
+  media?: { adapters: MediaAdapters; pricing: Pick<MediaConfig, "photoCredits" | "voiceCredits" | "matchThreshold"> };
 };
 export type HandlerResult = { engine: EngineState; action: string; send?: SendResult; conversationId?: string };
 
@@ -239,8 +241,43 @@ export async function handleMetaEvent(ev: MetaEvent, deps: HandlerDeps): Promise
       mode: "ai", status: "open", unread: 0, messages: [], pendingIds: [], batchDueAt: null, autoRevertAt: null,
     }] };
   }
+  const mediaAtt = ev.attachments.find((a) => a.type === "image" || a.type === "audio");
+  if (mediaAtt && ev.kind === "message") {
+    if (!deps.media) {
+      engine = receiveMessage(engine, convId, `[${mediaAtt.type} attachment — media provider not connected, human will check]`, now);
+      return { engine, action: "media_not_configured", conversationId: convId };
+    }
+    const kind = mediaAtt.type === "image" ? "photo" as const : "voice" as const;
+    let input: { url?: string; bytes?: Uint8Array; contentType?: string } = {};
+    if (mediaAtt.url) {
+      const dl = await downloadAttachment(mediaAtt.url, kind);
+      if (!dl.ok) {
+        const failVision = { matchPhoto: async () => ({ ok: false, error: dl.error, detail: dl.detail, candidates: [] }) };
+        const failStt = { transcribe: async () => ({ ok: false, error: dl.error, detail: dl.detail }) };
+        const r = kind === "photo"
+          ? await processPhoto(engine, brain, convId, {}, failVision, deps.media.pricing, now)
+          : await processVoice(engine, brain, convId, {}, failStt, deps.media.pricing, now);
+        return { engine: r.state, action: r.action, conversationId: convId };
+      }
+      input = { bytes: dl.bytes, contentType: dl.contentType };
+    }
+    const before = engine.conversations.find((c) => c.id === convId)?.messages.length ?? 0;
+    const r = kind === "photo"
+      ? await processPhoto(engine, brain, convId, input, deps.media.adapters.vision, deps.media.pricing, now)
+      : await processVoice(engine, brain, convId, input, deps.media.adapters.stt, deps.media.pricing, now);
+    engine = r.state;
+    const conv = engine.conversations.find((c) => c.id === convId);
+    const reply = conv?.messages.slice(before).find((m) => m.from === "cbot");
+    if (!reply) return { engine, action: r.action, conversationId: convId };
+    const lastCustomerAt = Math.max(...(conv?.messages.filter((m) => m.from === "customer").map((m) => m.at) ?? [now]));
+    const card = "card" in r ? r.card : undefined;
+    const send = card
+      ? await deps.adapter.sendCards(psid, [card], lastCustomerAt)
+      : await deps.adapter.sendText(psid, reply.text, lastCustomerAt);
+    return { engine, action: send.ok ? r.action : `${r.action}_send_${send.error}`, send, conversationId: convId };
+  }
   const text = ev.kind === "postback" ? (ev.postbackPayload ?? ev.text ?? "") :
-    ev.text ?? (ev.attachments.length ? `[${ev.attachments.map((a) => a.type).join(", ")} attachment — photo/voice handling is Phase 4]` : "");
+    ev.text ?? (ev.attachments.length ? `[${ev.attachments.map((a) => a.type).join(", ")} attachment — unsupported type, human will check]` : "");
   if (!text) return { engine, action: "ignored_empty", conversationId: convId };
   engine = receiveMessage(engine, convId, text, now);
   if (!deps.flushNow) return { engine, action: "batched_15s", conversationId: convId };

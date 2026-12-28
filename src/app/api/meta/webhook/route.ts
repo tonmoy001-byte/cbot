@@ -5,6 +5,7 @@ import {
 } from "@/lib/meta";
 import { flushBatch } from "@/lib/conversation";
 import { seedBrain } from "@/lib/catalog";
+import { HttpMediaAdapters, getMediaConfig } from "@/lib/media";
 
 export const dynamic = "force-dynamic";
 
@@ -37,7 +38,8 @@ export async function POST(req: Request) {
   const adapter = new MetaChannelAdapter(config);
   const actions: string[] = [];
   for (const ev of parseWebhook(payload)) {
-    const r = await handleMetaEvent(ev, { engine: serverStore.engine, adapter, dedupe: serverStore.dedupe });
+    const mediaConfig = getMediaConfig();
+    const r = await handleMetaEvent(ev, { engine: serverStore.engine, adapter, dedupe: serverStore.dedupe, media: { adapters: new HttpMediaAdapters(mediaConfig), pricing: mediaConfig } });
     serverStore.engine = r.engine;
     actions.push(r.action);
     if (r.action === "batched_15s" && r.conversationId) {
