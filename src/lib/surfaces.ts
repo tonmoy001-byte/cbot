@@ -40,7 +40,7 @@ export function postWidgetMessage(
     : o.kind === "media" ? (o.caption ?? o.url) : o.text).join("\n");
   const reply: WidgetMessage = {
     seq: store.nextSeq + 1, visitorId, from: "ai", at: now, source: a.source, sequence,
-    text: (firstForVisitor ? `${AI_DISCLOSURE}\n${welcomeText}\n` : "") + a.text,
+    text: firstForVisitor ? `${AI_DISCLOSURE}\n${welcomeText}` + (a.source === "saved-reply" ? "" : `\n${a.text}`) : a.text,
   };
   const next: WidgetStore = {
     messages: [...store.messages, visitorMsg, reply].slice(-2000),
