@@ -30,7 +30,7 @@
     "start": "next start",
     "test": "tsx --test tests/*.test.ts",
     "typecheck": "tsc --noEmit",
-    "postinstall": "prisma generate",
+    "postinstall": "prisma generate || echo \"prisma generate skipped (no DATABASE_URL/engine) - demo mode\"",
     "db:migrate": "prisma migrate deploy",
     "db:generate": "prisma generate"
   },
