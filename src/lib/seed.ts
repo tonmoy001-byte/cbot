@@ -39,7 +39,7 @@ export const setupProgress = () => setupSteps.filter((s) => s.done).length;
 
 export const navGroups = [
   { title: "Work", items: [["Overview", "/dashboard", "Phase 0"], ["Inbox", "#", "Phase 2"], ["Notifications", "#", "Phase 2"], ["Comments", "#", "Phase 3"], ["Orders", "#", "Phase 2"], ["Analytics", "#", "Phase 6"]] },
-  { title: "Grow", items: [["Products", "#", "Phase 1"], ["Knowledge", "#", "Phase 1"], ["Saved replies", "#", "Phase 1"], ["Delivery", "#", "Phase 1"], ["Offers", "#", "Phase 1"], ["Agent Desk", "#", "Phase 1"], ["Follow-ups", "#", "Phase 6"], ["Broadcasts", "#", "Phase 6"]] },
+  { title: "Grow", items: [["Products", "/dashboard/products", "Phase 1"], ["Knowledge", "/dashboard/knowledge", "Phase 1"], ["Saved replies", "/dashboard/knowledge", "Phase 1"], ["Delivery", "/dashboard/delivery", "Phase 1"], ["Offers", "/dashboard/delivery", "Phase 1"], ["Agent Desk", "/dashboard/agent-desk", "Phase 1"], ["Follow-ups", "#", "Phase 6"], ["Broadcasts", "#", "Phase 6"]] },
   { title: "Set up", items: [["Business profile", "/dashboard/business", "Phase 0"], ["Setup checklist", "/dashboard/setup", "Phase 0"], ["Channels", "#", "Phase 3"], ["Billing", "#", "Phase 5"], ["Team", "#", "Phase 0 structure"], ["Developers", "#", "Phase 8"]] },
   { title: "Help", items: [["Help", "#", "Later"], ["Feedback", "#", "Later"]] },
 ] as const;

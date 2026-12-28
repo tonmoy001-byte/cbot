@@ -2,11 +2,11 @@
 
 Clean-room AI sales automation for Bangladeshi product and service businesses. Messenger first, Bangla/English/Banglish, catalog-grounded replies, orders, human handover, prepaid credits. Original name, branding, copy and code.
 
-## Status: Phase 0 foundations
+## Status: Phase 1 catalog brain (product shop first)
 
-Built: landing page with Bangla/English toggle, demo login, dashboard shell (Work/Grow/Set up/Help), overview with mock trial/credits, 12-step setup checklist, business profile form, workspace/RBAC structure in code, seed demo shop, Prisma schema for MVP entities.
+Built: Phase 0 foundations plus products/categories/variants/stock, knowledge FAQ, saved replies (before AI, free), delivery rules, offers with discount cap enforced in code, Agent Desk draft/publish/rollback, mock indexing, answer-health checks, deterministic mock-AI test chat grounded only in catalog/knowledge/delivery/offers (Bangla/Banglish/English). See docs/phase-1.md.
 
-Not built yet: real auth, database connection, catalog editing, AI agent, Messenger/Instagram/WhatsApp channels, payments. Demo state is labelled in the UI. No fake success.
+Not built yet: real auth, database connection, real AI model, Messenger/Instagram/WhatsApp channels, payments, photo upload. Demo/localStorage state is labelled in the UI. No fake success.
 
 Deliberate differences: AI disclosure on, official WhatsApp Business API later (no linked-device route), discount cap and order totals enforced in code in later phases.
 
