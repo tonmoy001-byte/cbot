@@ -55,7 +55,7 @@ function MessageBubble({ m, onTap }: { m: Message; onTap: (payload: string) => v
   if (o?.kind === "media") return <div className="max-w-[92%] rounded-2xl bg-paper p-3 text-sm">
     <b>{o.media}</b><p className="mt-1 break-words">{o.caption ?? o.url}</p>
     <p className="mt-1 text-xs opacity-70">cbot · {m.meta}</p></div>;
-  return <div className={`max-w-[92%] rounded-2xl p-3 text-sm ${m.from === "customer" ? "ml-auto bg-moss text-white" : m.from === "system" ? "mx-auto bg-paper text-center text-muted" : "bg-paper"}`}>
+  return <div className={`max-w-[92%] rounded-2xl p-3 text-sm ${m.from === "customer" ? "bg-paper" : m.from === "system" ? "mx-auto bg-paper text-center text-muted" : "ml-auto bg-moss text-white"}`}>
     <p className="whitespace-pre-wrap break-words">{m.text}</p>
     <p className="mt-1 text-xs opacity-70">{m.from} · {time(m.at)}{m.meta ? ` · ${m.meta}` : ""}</p></div>;
 }
@@ -115,21 +115,18 @@ export function InboxPage() {
       <button className={btn} onClick={() => { const r = newCustomerConversation(state); save(receiveMessage(r.state, r.id, "hi")); setActiveId(r.id); setTab("chats"); }}>New customer: first “hi”</button>
       <a className={ghost} href="/dashboard/welcome">Edit welcome sequence</a>
     </section>
-    <div className="grid min-w-0 grid-cols-1 gap-4 xl:grid-cols-[320px_minmax(0,1fr)]">
+    <div className="grid min-w-0 grid-cols-1 items-start gap-4 xl:grid-cols-[300px_minmax(0,1fr)_300px]">
       <section className={card}>
         <div className="flex flex-wrap gap-2">{([["needs-you", "Needs you"], ["chats", "Chats"], ["unread", "Unread"], ["done", "Done"]] as const).map(([k, label]) =>
           <button key={k} className={tab === k ? btn : ghost} onClick={() => setTab(k)}>{label}</button>)}</div>
         <ul className="mt-4 space-y-2">{list.map((c) => <li key={c.id}>
-          <button className={`w-full rounded-2xl p-3 text-left text-sm ${c.id === active.id ? "bg-moss text-white" : "bg-paper"}`} onClick={() => { setActiveId(c.id); save(markRead(state, c.id)); }}>
-            <span className="flex flex-wrap items-center justify-between gap-2"><b>{c.customer}</b>{c.unread > 0 && <span className="rounded-full bg-signal px-2 py-0.5 text-xs font-bold text-white">{c.unread} unread</span>}</span>
+          <button className={`w-full rounded-2xl p-3 text-left text-sm ${c.id === active.id ? "border border-moss bg-tint text-ink" : "border border-transparent bg-paper hover:border-line"}`} onClick={() => { setActiveId(c.id); save(markRead(state, c.id)); }}>
+            <span className="flex flex-wrap items-center justify-between gap-2"><b>{c.customer}</b>{c.unread > 0 && <span className="rounded-full bg-moss px-2 py-0.5 text-xs font-bold text-white">{c.unread} unread</span>}</span>
             <span className="mt-1 block truncate opacity-80">{c.messages.at(-1)?.text}</span>
             <span className="mt-1 block text-xs opacity-70">{c.channel} · {c.mode === "ai" ? "AI mode" : "Human mode"} · {c.status}{c.pendingIds.length ? ` · batching ${c.pendingIds.length}` : ""}</span>
           </button></li>)}
           {list.length === 0 && <li className="rounded-2xl bg-paper p-3 text-sm text-muted">Nothing here.</li>}
         </ul>
-        <h3 className="mt-5 font-bold">Notifications + activity</h3>
-        <ul className="mt-2 max-h-64 space-y-2 overflow-auto text-sm">{state.feed.slice(0, 12).map((f) =>
-          <li key={f.id} className="rounded-2xl bg-paper p-3"><span className="text-xs font-bold uppercase text-muted">{f.kind} · {time(f.at)}</span><span className="block break-words">{f.text}</span></li>)}</ul>
       </section>
       <section className={card}>
         <div className="flex flex-wrap items-start justify-between gap-3">
@@ -152,13 +149,13 @@ export function InboxPage() {
         <h3 className="mt-5 font-bold">Simulate photo / voice (mock providers, labelled)</h3>
         <p className="mt-1 text-sm text-muted">Photo job 2 credits, voice job 3 credits, failed job 0. Low-confidence photo hands over without naming a product. Voice reply is text — no TTS.</p>
         <div className="mt-2 flex flex-wrap gap-2">
-          <button className={ghost} onClick={() => sendPhoto("earbuds photo")}>📷 Photo: earbuds</button>
-          <button className={ghost} onClick={() => sendPhoto("blurry photo")}>📷 Photo: blurry (low confidence)</button>
-          <button className={ghost} onClick={() => sendPhoto("unknown shoe photo")}>📷 Photo: unknown product</button>
-          <button className={ghost} onClick={() => sendPhoto("fail photo")}>📷 Photo: provider fails</button>
-          <button className={ghost} onClick={() => sendVoice("voice price")}>🎙️ Voice: dam koto?</button>
-          <button className={ghost} onClick={() => sendVoice("voice order")}>🎙️ Voice: full order</button>
-          <button className={ghost} onClick={() => sendVoice("voice fail")}>🎙️ Voice: STT fails</button>
+          <button className={ghost} onClick={() => sendPhoto("earbuds photo")}>Photo: earbuds</button>
+          <button className={ghost} onClick={() => sendPhoto("blurry photo")}>Photo: blurry (low confidence)</button>
+          <button className={ghost} onClick={() => sendPhoto("unknown shoe photo")}>Photo: unknown product</button>
+          <button className={ghost} onClick={() => sendPhoto("fail photo")}>Photo: provider fails</button>
+          <button className={ghost} onClick={() => sendVoice("voice price")}>Voice: dam koto?</button>
+          <button className={ghost} onClick={() => sendVoice("voice order")}>Voice: full order</button>
+          <button className={ghost} onClick={() => sendVoice("voice fail")}>Voice: STT fails</button>
         </div>
         <div className="mt-3 flex gap-2"><input className={input} placeholder="Customer message (simulated)" value={sim} onChange={(e) => setSim(e.target.value)} onKeyDown={(e) => e.key === "Enter" && sendSim(sim)} /><button className={btn} onClick={() => sendSim(sim)}>Receive</button></div>
         {active.mode === "human" && slashMatches(human, brain.savedReplies).length > 0 &&
@@ -183,6 +180,20 @@ export function InboxPage() {
         </div>
         {orderMsg && <p className="mt-3 rounded-2xl bg-paper p-3 text-sm">{orderMsg}</p>}
       </section>
+      <aside className={card} aria-label="Customer and activity">
+        <h3 className="font-bold">Customer</h3>
+        <dl className="mt-3 space-y-2 text-sm">
+          <div className="flex justify-between gap-3"><dt className="text-muted">Name</dt><dd className="font-semibold">{active.customer}</dd></div>
+          <div className="flex justify-between gap-3"><dt className="text-muted">Channel</dt><dd className="font-semibold">{active.channel}</dd></div>
+          <div className="flex justify-between gap-3"><dt className="text-muted">Handling</dt><dd className="font-semibold">{active.mode === "ai" ? "AI" : "Human"}</dd></div>
+          <div className="flex justify-between gap-3"><dt className="text-muted">Status</dt><dd className="font-semibold">{active.status}</dd></div>
+          <div className="flex justify-between gap-3"><dt className="text-muted">Unread</dt><dd className="font-semibold">{active.unread}</dd></div>
+        </dl>
+        <h3 className="mt-6 font-bold">Notifications + activity</h3>
+        <ul className="mt-2 max-h-[420px] space-y-2 overflow-auto text-sm">{state.feed.slice(0, 12).map((f) =>
+          <li key={f.id} className="rounded-[10px] bg-paper p-3"><span className="text-xs font-semibold text-muted">{f.kind} · {time(f.at)}</span><span className="block break-words">{f.text}</span></li>)}
+          {state.feed.length === 0 && <li className="rounded-[10px] bg-paper p-3 text-muted">No activity yet.</li>}</ul>
+      </aside>
     </div>
   </div>;
 }

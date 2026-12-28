@@ -61,8 +61,8 @@ export default function Page() {
           <p className="max-w-[82%] rounded-2xl rounded-bl-md bg-paper px-3.5 py-2.5">Earbuds tar dam koto? Dhaka delivery?</p>
           <p className="ml-auto max-w-[86%] rounded-2xl rounded-br-md bg-moss px-3.5 py-2.5 text-white">আমি cbot AI সহকারী। Wireless earbuds ৳1,450, stock আছে 18টি। Dhaka delivery ৳60, মোট ৳1,510।</p>
           <p className="max-w-[82%] rounded-2xl rounded-bl-md bg-paper px-3.5 py-2.5">Order korte chai</p>
-          <div className="ml-auto flex max-w-[86%] items-center gap-3 rounded-2xl rounded-br-md bg-moss-deep px-3.5 py-3 text-white">
-            <Icon name="package" className="h-5 w-5 shrink-0 text-lime" />
+          <div className="ml-auto flex max-w-[86%] items-center gap-3 rounded-2xl rounded-br-md border border-line bg-tint px-3.5 py-3 text-ink">
+            <Icon name="package" className="h-5 w-5 shrink-0 text-moss" />
             <span className="text-sm leading-5"><b className="block">Order ready to confirm</b>Total checked in code, ৳1,510, COD</span>
           </div>
         </div>
@@ -107,7 +107,7 @@ export default function Page() {
             </li>
           ))}
         </ul>
-        <Link href="/dashboard/business" className="mt-4 flex items-center justify-center gap-2 rounded-full bg-ink px-4 py-2.5 text-sm font-semibold text-black hover:bg-white">
+        <Link href="/dashboard/business" className="mt-4 flex items-center justify-center gap-2 rounded-full bg-ink px-4 py-2.5 text-sm font-semibold text-white hover:bg-moss-deep">
           Next: business profile <Icon name="arrow" className="h-4 w-4" />
         </Link>
       </article>

@@ -46,7 +46,7 @@ export default function DemoLogin() {
     </p>
     {mode === "database" && <div className="mt-5 flex gap-2">
       {(["login", "register"] as const).map((t) => (
-        <button key={t} onClick={() => setTab(t)} className={`rounded-full px-4 py-2 text-sm font-semibold ${tab === t ? "bg-ink text-black" : "border border-line"}`}>
+        <button key={t} onClick={() => setTab(t)} className={`rounded-full px-4 py-2 text-sm font-semibold ${tab === t ? "bg-ink text-white" : "border border-line"}`}>
           {t === "login" ? "Log in" : "Register shop"}
         </button>))}
     </div>}
@@ -62,6 +62,6 @@ export default function DemoLogin() {
       </button>
       {msg && <p className="text-sm text-muted" role="status">{msg}</p>}
     </form>
-    {mode !== "database" && <Link className="mt-4 rounded-full bg-ink px-5 py-3 text-center font-semibold text-black" href="/dashboard">Open demo dashboard</Link>}
+    {mode !== "database" && <Link className="mt-4 rounded-full bg-ink px-5 py-3 text-center font-semibold text-white" href="/dashboard">Open demo dashboard</Link>}
   </main>;
 }
