@@ -1,0 +1,183 @@
+"use client";
+import { useEffect, useMemo, useState } from "react";
+import { bdt, seedBrain, type Brain } from "@/lib/catalog";
+import {
+  autoRevert, createOrder, flushBatch, humanReply, markDone, markRead, receiveMessage,
+  seedEngine, setMode, setOrderStatus, type EngineState, type Order,
+} from "@/lib/conversation";
+
+function useEngine() {
+  const [state, setState] = useState<EngineState>(() => seedEngine());
+  const [brain, setBrain] = useState<Brain>(seedBrain);
+  const [mounted, setMounted] = useState(false);
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem("cbot-engine-v1");
+      if (raw) setState(JSON.parse(raw));
+      const b = localStorage.getItem("cbot-brain-v1");
+      if (b) setBrain(JSON.parse(b));
+    } catch {}
+    setMounted(true);
+  }, []);
+  const save = (s: EngineState) => { setState(s); try { localStorage.setItem("cbot-engine-v1", JSON.stringify(s)); } catch {} };
+  return { state, save, brain, mounted };
+}
+const card = "min-w-0 rounded-3xl border border-line bg-card p-5";
+const input = "w-full rounded-xl border border-line bg-paper px-3 py-2 text-sm";
+const btn = "rounded-full bg-moss px-4 py-2 text-sm font-bold text-white disabled:opacity-50";
+const ghost = "rounded-full border border-line bg-paper px-3 py-1.5 text-sm font-semibold";
+function Note({ children }: { children: React.ReactNode }) { return <p className="mt-4 rounded-2xl bg-paper p-3 text-sm text-muted">{children}</p>; }
+const time = (at: number) => new Date(at).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
+
+export function InboxPage() {
+  const { state, save, brain, mounted } = useEngine();
+  const [tab, setTab] = useState<"needs-you" | "chats" | "unread" | "done">("chats");
+  const [activeId, setActiveId] = useState("c1");
+  const [sim, setSim] = useState("");
+  const [human, setHuman] = useState("");
+  const [failNext, setFailNext] = useState(false);
+  const [now, setNow] = useState(Date.now());
+  const [order, setOrder] = useState({ productId: "p1", qty: "1", zone: "Dhaka", discountReq: "0", name: "", phone: "", address: "" });
+  const [orderMsg, setOrderMsg] = useState("");
+
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), 500);
+    return () => clearInterval(t);
+  }, []);
+  // auto flush due batches + auto-revert
+  useEffect(() => {
+    let s = autoRevert(state, now);
+    for (const c of s.conversations) {
+      if (c.batchDueAt !== null && now >= c.batchDueAt && c.pendingIds.length) {
+        s = flushBatch(s, brain, c.id, now, { failAi: failNext });
+        if (failNext) setFailNext(false);
+      }
+    }
+    if (s !== state) save(s);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [now]);
+
+  const list = useMemo(() => state.conversations.filter((c) =>
+    tab === "chats" ? c.status !== "done" : tab === "needs-you" ? c.status === "needs-you" : tab === "unread" ? c.unread > 0 : c.status === "done"), [state, tab]);
+  const active = state.conversations.find((c) => c.id === activeId) ?? state.conversations[0];
+  const countdown = active?.batchDueAt ? Math.max(0, Math.ceil((active.batchDueAt - now) / 1000)) : null;
+  const sendSim = (text: string) => { if (!text.trim() || !active) return; save(receiveMessage(state, active.id, text.trim())); setSim(""); };
+  const placeOrder = () => {
+    const r = createOrder(state, brain, { conversationId: active.id, productId: order.productId, qty: Number(order.qty) || 1, zone: order.zone, discountReq: Number(order.discountReq) || 0, name: order.name, phone: order.phone, address: order.address });
+    if (r.error) { setOrderMsg(r.error); return; }
+    save(r.state); setOrderMsg(`Order ${r.order!.id} created (demo), total ${bdt(r.order!.total)} COD. See Orders page.`);
+  };
+
+  if (!mounted) return <Note>Loading demo inbox…</Note>;
+  if (!active) return <Note>No conversations.</Note>;
+  return <div className="mt-6 min-w-0 space-y-4">
+    <Note>Phase 2 simulated Messenger only. No real Page connected. Messages batch for 15 seconds, saved replies are free, AI reply charges 1 demo credit, failed/stopped/human = no charge. State saves in this browser.</Note>
+    <section className={`${card} flex flex-wrap items-center gap-3 text-sm`}>
+      <b>Credits: {state.credits}</b><span className="text-muted">Trial {state.trialDaysLeft} days (demo)</span>
+      <span className={`rounded-full px-2 py-1 text-xs font-bold ${state.assistantStopped ? "bg-signal text-white" : "bg-paper"}`}>{state.assistantStopped ? "Assistant STOPPED (demo)" : "Assistant on (demo)"}</span>
+      <button className={ghost} onClick={() => save({ ...state, assistantStopped: !state.assistantStopped })}>{state.assistantStopped ? "Restart assistant (demo)" : "Stop assistant — trial ended (demo)"}</button>
+      <label className="flex items-center gap-2"><input type="checkbox" checked={failNext} onChange={(e) => setFailNext(e.target.checked)} /> Fail next AI job (test no-charge)</label>
+      <button className={ghost} onClick={() => { localStorage.removeItem("cbot-engine-v1"); save(seedEngine()); }}>Reset demo</button>
+    </section>
+    <div className="grid min-w-0 grid-cols-1 gap-4 xl:grid-cols-[320px_minmax(0,1fr)]">
+      <section className={card}>
+        <div className="flex flex-wrap gap-2">{([["needs-you", "Needs you"], ["chats", "Chats"], ["unread", "Unread"], ["done", "Done"]] as const).map(([k, label]) =>
+          <button key={k} className={tab === k ? btn : ghost} onClick={() => setTab(k)}>{label}</button>)}</div>
+        <ul className="mt-4 space-y-2">{list.map((c) => <li key={c.id}>
+          <button className={`w-full rounded-2xl p-3 text-left text-sm ${c.id === active.id ? "bg-moss text-white" : "bg-paper"}`} onClick={() => { setActiveId(c.id); save(markRead(state, c.id)); }}>
+            <span className="flex flex-wrap items-center justify-between gap-2"><b>{c.customer}</b>{c.unread > 0 && <span className="rounded-full bg-signal px-2 py-0.5 text-xs font-bold text-white">{c.unread} unread</span>}</span>
+            <span className="mt-1 block truncate opacity-80">{c.messages.at(-1)?.text}</span>
+            <span className="mt-1 block text-xs opacity-70">{c.channel} · {c.mode === "ai" ? "AI mode" : "Human mode"} · {c.status}{c.pendingIds.length ? ` · batching ${c.pendingIds.length}` : ""}</span>
+          </button></li>)}
+          {list.length === 0 && <li className="rounded-2xl bg-paper p-3 text-sm text-muted">Nothing here.</li>}
+        </ul>
+        <h3 className="mt-5 font-bold">Notifications + activity</h3>
+        <ul className="mt-2 max-h-64 space-y-2 overflow-auto text-sm">{state.feed.slice(0, 12).map((f) =>
+          <li key={f.id} className="rounded-2xl bg-paper p-3"><span className="text-xs font-bold uppercase text-muted">{f.kind} · {time(f.at)}</span><span className="block break-words">{f.text}</span></li>)}</ul>
+      </section>
+      <section className={card}>
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div><h2 className="text-xl font-bold">{active.customer}</h2>
+            <p className="text-sm text-muted">{active.channel} · {active.mode === "ai" ? "AI handling" : `Human handling${active.handoverReason ? ` (${active.handoverReason})` : ""}`}
+            {active.autoRevertAt && active.mode === "human" ? ` · auto-revert ${time(active.autoRevertAt)}` : ""}</p></div>
+          <div className="flex flex-wrap gap-2">
+            {active.mode === "ai"
+              ? <button className={ghost} onClick={() => save(setMode(state, active.id, "human"))}>Take over (human)</button>
+              : <button className={ghost} onClick={() => save(setMode(state, active.id, "ai"))}>Back to AI</button>}
+            <button className={ghost} onClick={() => save(markDone(state, active.id))}>Mark done</button>
+          </div>
+        </div>
+        <div className="mt-4 space-y-3">{active.messages.map((m) =>
+          <div key={m.id} className={`max-w-[92%] rounded-2xl p-3 text-sm ${m.from === "customer" ? "ml-auto bg-moss text-white" : m.from === "system" ? "mx-auto bg-paper text-center text-muted" : "bg-paper"}`}>
+            <p className="break-words">{m.text}</p>
+            <p className="mt-1 text-xs opacity-70">{m.from} · {time(m.at)}{m.meta ? ` · ${m.meta}` : ""}</p>
+          </div>)}</div>
+        {countdown !== null && <p className="mt-4 rounded-2xl bg-paper p-3 text-sm font-semibold">Batching {active.pendingIds.length} message(s) — AI replies in {countdown}s (15s wait). <button className={`${ghost} ml-2`} onClick={() => { save(flushBatch(state, brain, active.id, Date.now(), { failAi: failNext })); setFailNext(false); }}>Flush now (demo)</button></p>}
+        <h3 className="mt-5 font-bold">Simulate customer message</h3>
+        <div className="mt-2 flex flex-wrap gap-2">{["earbuds dam koto?", "delivery time koto?", "iPhone price koto?", "T-shirt L size ache?", "warranty ache?"].map((s) =>
+          <button key={s} className={ghost} onClick={() => sendSim(s)}>{s}</button>)}</div>
+        <div className="mt-3 flex gap-2"><input className={input} placeholder="Customer message (simulated)" value={sim} onChange={(e) => setSim(e.target.value)} onKeyDown={(e) => e.key === "Enter" && sendSim(sim)} /><button className={btn} onClick={() => sendSim(sim)}>Receive</button></div>
+        {active.mode === "human" && <div className="mt-3 flex gap-2"><input className={input} placeholder="Human reply (simulated send)" value={human} onChange={(e) => setHuman(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && human.trim()) { save(humanReply(state, active.id, human.trim())); setHuman(""); } }} />
+          <button className={btn} onClick={() => { if (human.trim()) { save(humanReply(state, active.id, human.trim())); setHuman(""); } }}>Reply as human</button></div>}
+        <h3 className="mt-6 font-bold">Create order from this chat (demo COD)</h3>
+        <div className="mt-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+          <select className={input} value={order.productId} onChange={(e) => setOrder({ ...order, productId: e.target.value })}>{brain.products.map((p) => <option key={p.id} value={p.id}>{p.name} — {bdt(p.priceBdt)} (stock {p.stock})</option>)}</select>
+          <input className={input} placeholder="Qty" inputMode="numeric" value={order.qty} onChange={(e) => setOrder({ ...order, qty: e.target.value })} />
+          <select className={input} value={order.zone} onChange={(e) => setOrder({ ...order, zone: e.target.value })}>{brain.delivery.map((d) => <option key={d.id}>{d.zone}</option>)}</select>
+          <input className={input} placeholder="Discount asked BDT (cap in code)" inputMode="numeric" value={order.discountReq} onChange={(e) => setOrder({ ...order, discountReq: e.target.value })} />
+          <input className={input} placeholder="Customer name" value={order.name} onChange={(e) => setOrder({ ...order, name: e.target.value })} />
+          <input className={input} placeholder="Phone 01XXXXXXXXX" value={order.phone} onChange={(e) => setOrder({ ...order, phone: e.target.value })} />
+          <input className={`${input} sm:col-span-2`} placeholder="Address" value={order.address} onChange={(e) => setOrder({ ...order, address: e.target.value })} />
+          <button className={btn} onClick={placeOrder}>Create order</button>
+        </div>
+        {orderMsg && <p className="mt-3 rounded-2xl bg-paper p-3 text-sm">{orderMsg}</p>}
+      </section>
+    </div>
+  </div>;
+}
+
+export function OrdersPage() {
+  const { state, save, mounted } = useEngine();
+  if (!mounted) return <Note>Loading demo orders…</Note>;
+  return <div className="mt-6 space-y-4">
+    <Note>Demo orders from simulated inbox. Totals computed in code with discount cap. No courier/payment connected.</Note>
+    {state.orders.length === 0 && <section className={card}><h2 className="font-bold">No orders yet</h2><p className="mt-1 text-sm text-muted">Create one from Inbox → Create order from this chat.</p></section>}
+    <section className="grid gap-4 md:grid-cols-2">{state.orders.map((o) => <article key={o.id} className={card}>
+      <div className="flex flex-wrap items-center justify-between gap-2"><h2 className="font-bold">{o.id}</h2><span className="rounded-full bg-paper px-2 py-1 text-xs font-bold">{o.status}</span></div>
+      <p className="mt-2 text-sm">{o.productName} × {o.qty}</p>
+      <p className="text-sm text-muted">{o.customer} · {o.phone}<span className="block break-words">{o.address} · {o.zone}</span></p>
+      <dl className="mt-3 space-y-1 text-sm">
+        <div className="flex justify-between"><dt>Subtotal</dt><dd>{bdt(o.subtotal)}</dd></div>
+        <div className="flex justify-between"><dt>Delivery</dt><dd>{o.delivery === 0 ? "free" : bdt(o.delivery)}</dd></div>
+        <div className="flex justify-between"><dt>Discount (capped)</dt><dd>−{bdt(o.discount)}</dd></div>
+        <div className="flex justify-between text-base font-black"><dt>Total COD</dt><dd>{bdt(o.total)}</dd></div>
+      </dl>
+      <div className="mt-3 flex flex-wrap gap-2">{(["pending", "confirmed", "shipped", "delivered", "cancelled"] as Order["status"][]).map((st) =>
+        <button key={st} className={o.status === st ? btn : ghost} onClick={() => save(setOrderStatus(state, o.id, st))}>{st}</button>)}</div>
+    </article>)}</section>
+  </div>;
+}
+
+export function LedgerPage() {
+  const { state, save, mounted } = useEngine();
+  if (!mounted) return <Note>Loading demo ledger…</Note>;
+  return <div className="mt-6 space-y-4">
+    <Note>Demo credit ledger. 1 credit = ৳1 proposed. Saved reply 0, AI reply 1, failed/stopped 0. No payment/top-up connected (Phase 5).</Note>
+    <section className={`${card} flex flex-wrap items-center gap-4`}>
+      <div><p className="text-sm text-muted">Balance</p><p className="text-4xl font-black">{state.credits} credits</p></div>
+      <div><p className="text-sm text-muted">Trial</p><p className="text-xl font-bold">{state.trialDaysLeft} days left (demo)</p></div>
+      <div><p className="text-sm text-muted">Assistant</p><p className="text-xl font-bold">{state.assistantStopped ? "Stopped" : "On"} (demo)</p></div>
+      <button className={ghost} onClick={() => save({ ...state, credits: state.credits + 200 })}>Add 200 demo credits (no payment)</button>
+    </section>
+    <section className={card}><h2 className="text-xl font-bold">Usage lines</h2>
+      {state.ledger.length === 0 && <p className="mt-3 text-sm text-muted">No usage yet. Send a simulated message in Inbox and flush the batch.</p>}
+      <ul className="mt-3 space-y-2 text-sm">{state.ledger.map((l) =>
+        <li key={l.id} className="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-paper p-3">
+          <span className="min-w-0"><b>{l.type}</b> · {l.note}<span className="block text-xs text-muted">{new Date(l.at).toLocaleString()}</span></span>
+          <span className="font-bold">−{l.credits} · balance {l.balanceAfter}</span>
+        </li>)}</ul></section>
+    <section className={card}><h2 className="text-xl font-bold">Activity + notifications</h2>
+      <ul className="mt-3 space-y-2 text-sm">{state.feed.map((f) =>
+        <li key={f.id} className="rounded-2xl bg-paper p-3"><span className="text-xs font-bold uppercase text-muted">{f.kind} · {time(f.at)}</span><span className="block break-words">{f.text}</span></li>)}</ul></section>
+  </div>;
+}
