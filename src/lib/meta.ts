@@ -1,0 +1,261 @@
+import { createHmac, timingSafeEqual } from "node:crypto";
+import { seedBrain, type Brain } from "./catalog";
+import { flushBatch, receiveMessage, seedEngine, type EngineState } from "./conversation";
+
+/**
+ * Phase 3 — Meta Messenger channel code, credential-gated, fail-closed.
+ * No token/secret configured => sends return not_configured, webhook POST
+ * returns 503, nothing is faked. Real keys are user-only, via secure env
+ * entry, never in chat. Server state is in-memory until the DB phase:
+ * conversations/dedupe reset on restart (documented, not hidden).
+ */
+
+export type MetaConfig = {
+  appId?: string; appSecret?: string; verifyToken?: string;
+  pageAccessToken?: string; pageId?: string; graphVersion: string;
+};
+export function getMetaConfig(env: Record<string, string | undefined> = process.env): MetaConfig {
+  return {
+    appId: env.META_APP_ID || undefined,
+    appSecret: env.META_APP_SECRET || undefined,
+    verifyToken: env.META_WEBHOOK_VERIFY_TOKEN || undefined,
+    pageAccessToken: env.PAGE_ACCESS_TOKEN || undefined,
+    pageId: env.META_PAGE_ID || undefined,
+    graphVersion: env.META_GRAPH_VERSION || "v21.0",
+  };
+}
+export const metaHealth = (c: MetaConfig) => ({
+  configured: Boolean(c.appSecret && c.verifyToken && c.pageAccessToken),
+  webhookVerifyTokenSet: Boolean(c.verifyToken),
+  appSecretSet: Boolean(c.appSecret),
+  pageAccessTokenSet: Boolean(c.pageAccessToken),
+  pageIdSet: Boolean(c.pageId),
+  status: c.pageAccessToken ? "token-present-unverified" : "not_connected",
+  note: c.pageAccessToken
+    ? "Token present in env; live Page health is verified only after a real Graph API check by the owner."
+    : "Not connected. No Page token configured — sends fail closed as not_configured.",
+});
+
+/** GET webhook verification handshake. Returns challenge or null. */
+export function verifyWebhookChallenge(
+  params: { mode?: string | null; token?: string | null; challenge?: string | null },
+  verifyToken?: string,
+): string | null {
+  if (!verifyToken) return null;
+  if (params.mode !== "subscribe" || !params.challenge) return null;
+  const a = Buffer.from(params.token ?? ""), b = Buffer.from(verifyToken);
+  if (a.length !== b.length || !timingSafeEqual(a, b)) return null;
+  return params.challenge;
+}
+
+/** X-Hub-Signature-256 validation over the raw body. Fail closed. */
+export function verifySignature(rawBody: string, header: string | null, appSecret?: string): boolean {
+  if (!appSecret || !header?.startsWith("sha256=")) return false;
+  const expected = createHmac("sha256", appSecret).update(rawBody, "utf8").digest("hex");
+  const got = header.slice("sha256=".length).trim().toLowerCase();
+  const a = Buffer.from(got), b = Buffer.from(expected);
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
+export type Attachment = { type: string; url?: string };
+export type MetaEvent = {
+  kind: "message" | "postback" | "comment";
+  pageId?: string; senderId?: string; recipientId?: string; timestamp: number;
+  providerMessageId?: string; text?: string; attachments: Attachment[];
+  postbackPayload?: string; isEcho?: boolean;
+  commentId?: string; postId?: string; verb?: string; commentText?: string;
+};
+
+type AnyObj = Record<string, unknown>;
+const obj = (v: unknown): AnyObj => (v && typeof v === "object" ? (v as AnyObj) : {});
+const str = (v: unknown) => (typeof v === "string" ? v : undefined);
+
+/** Parse Messenger messaging + Page feed (comments) webhook payloads. */
+export function parseWebhook(payload: unknown): MetaEvent[] {
+  const events: MetaEvent[] = [];
+  const entries = Array.isArray(obj(payload).entry) ? (obj(payload).entry as unknown[]) : [];
+  for (const rawEntry of entries) {
+    const entry = obj(rawEntry);
+    const pageId = str(entry.id);
+    const messaging = Array.isArray(entry.messaging) ? entry.messaging : [];
+    for (const raw of messaging) {
+      const m = obj(raw), sender = obj(m.sender), recipient = obj(m.recipient);
+      const base = {
+        pageId, senderId: str(sender.id), recipientId: str(recipient.id),
+        timestamp: typeof m.timestamp === "number" ? m.timestamp : Date.now(), attachments: [] as Attachment[],
+      };
+      if (m.message) {
+        const msg = obj(m.message);
+        const atts = Array.isArray(msg.attachments) ? msg.attachments : [];
+        events.push({
+          ...base, kind: "message", providerMessageId: str(msg.mid), text: str(msg.text),
+          isEcho: msg.is_echo === true,
+          attachments: atts.map((a) => { const x = obj(a); return { type: str(x.type) ?? "unknown", url: str(obj(x.payload).url) }; }),
+        });
+      } else if (m.postback) {
+        const pb = obj(m.postback);
+        events.push({ ...base, kind: "postback", providerMessageId: str(pb.mid), text: str(pb.title), postbackPayload: str(pb.payload) });
+      }
+    }
+    const changes = Array.isArray(entry.changes) ? entry.changes : [];
+    for (const raw of changes) {
+      const ch = obj(raw), v = obj(ch.value);
+      if (ch.field === "feed" && v.item === "comment") {
+        events.push({
+          kind: "comment", pageId, senderId: str(obj(v.from).id), timestamp: typeof v.created_time === "number" ? v.created_time * 1000 : Date.now(),
+          attachments: [], commentId: str(v.comment_id), postId: str(v.post_id), verb: str(v.verb), commentText: str(v.message),
+          providerMessageId: str(v.comment_id),
+        });
+      }
+    }
+  }
+  return events;
+}
+
+/** Bounded dedupe by provider message id (in-memory until DB phase). */
+export class Dedupe {
+  private seen = new Set<string>();
+  constructor(private max = 5000) {}
+  /** true if already seen (duplicate), false if new (and records it). */
+  check(id?: string): boolean {
+    if (!id) return false;
+    if (this.seen.has(id)) return true;
+    this.seen.add(id);
+    if (this.seen.size > this.max) this.seen.delete(this.seen.values().next().value as string);
+    return false;
+  }
+}
+
+export const WINDOW_MS = 24 * 60 * 60_000;
+export const within24hWindow = (lastCustomerAt: number | null | undefined, now = Date.now()) =>
+  typeof lastCustomerAt === "number" && now - lastCustomerAt < WINDOW_MS;
+
+export type SendResult = { ok: boolean; error?: "not_configured" | "window_expired" | "graph_error"; detail?: string; providerMessageId?: string };
+export type Card = { title: string; subtitle?: string; buttons?: { title: string; payload: string }[] };
+
+export interface ChannelAdapter {
+  sendText(psid: string, text: string, lastCustomerAt?: number | null): Promise<SendResult>;
+  sendCards(psid: string, cards: Card[], lastCustomerAt?: number | null): Promise<SendResult>;
+  sendQuickReplies(psid: string, text: string, replies: { title: string; payload: string }[], lastCustomerAt?: number | null): Promise<SendResult>;
+  replyToComment(commentId: string, text: string): Promise<SendResult>;
+  hideComment(commentId: string): Promise<SendResult>;
+  privateReply(commentId: string, text: string): Promise<SendResult>;
+}
+
+type FetchFn = (url: string, init: { method: string; headers: Record<string, string>; body: string }) => Promise<{ ok: boolean; status: number; json: () => Promise<unknown> }>;
+
+/** Graph API adapter. No PAGE_ACCESS_TOKEN => not_configured, never a fake send. */
+export class MetaChannelAdapter implements ChannelAdapter {
+  constructor(private config: MetaConfig, private fetchFn: FetchFn = fetch as unknown as FetchFn) {}
+  private async graph(path: string, body: unknown): Promise<SendResult> {
+    if (!this.config.pageAccessToken) return { ok: false, error: "not_configured", detail: "PAGE_ACCESS_TOKEN not set" };
+    try {
+      const res = await this.fetchFn(`https://graph.facebook.com/${this.config.graphVersion}/${path}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${this.config.pageAccessToken}` },
+        body: JSON.stringify(body),
+      });
+      const data = obj(await res.json().catch(() => ({})));
+      if (!res.ok) return { ok: false, error: "graph_error", detail: `Graph HTTP ${res.status}` };
+      return { ok: true, providerMessageId: str(data.message_id) ?? str(data.id) };
+    } catch {
+      return { ok: false, error: "graph_error", detail: "Graph request failed" };
+    }
+  }
+  private windowGate(lastCustomerAt?: number | null): SendResult | null {
+    if (lastCustomerAt !== undefined && lastCustomerAt !== null && !within24hWindow(lastCustomerAt))
+      return { ok: false, error: "window_expired", detail: "Outside Meta 24h messaging window — standard reply blocked" };
+    return null;
+  }
+  async sendText(psid: string, text: string, lastCustomerAt?: number | null) {
+    return this.windowGate(lastCustomerAt) ?? this.graph("me/messages", { recipient: { id: psid }, messaging_type: "RESPONSE", message: { text } });
+  }
+  async sendCards(psid: string, cards: Card[], lastCustomerAt?: number | null) {
+    return this.windowGate(lastCustomerAt) ?? this.graph("me/messages", {
+      recipient: { id: psid }, messaging_type: "RESPONSE",
+      message: { attachment: { type: "template", payload: { template_type: "generic", elements: cards.map((c) => ({ title: c.title, subtitle: c.subtitle, buttons: (c.buttons ?? []).map((b) => ({ type: "postback", title: b.title, payload: b.payload })) })) } } },
+    });
+  }
+  async sendQuickReplies(psid: string, text: string, replies: { title: string; payload: string }[], lastCustomerAt?: number | null) {
+    return this.windowGate(lastCustomerAt) ?? this.graph("me/messages", {
+      recipient: { id: psid }, messaging_type: "RESPONSE",
+      message: { text, quick_replies: replies.map((r) => ({ content_type: "text", title: r.title, payload: r.payload })) },
+    });
+  }
+  replyToComment(commentId: string, text: string) { return this.graph(`${commentId}/comments`, { message: text }); }
+  hideComment(commentId: string) { return this.graph(commentId, { is_hidden: true }); }
+  privateReply(commentId: string, text: string) { return this.graph(`${commentId}/private_replies`, { message: text }); }
+}
+
+export type CommentRules = { keywordPrivate: string[]; hideWords: string[]; autoReplyText: string; privateText: string };
+export const defaultCommentRules: CommentRules = {
+  keywordPrivate: ["price", "dam", "order", "inbox", "দাম"],
+  hideWords: ["spam", "casino", "loan offer"],
+  autoReplyText: "Thanks for your comment! Please check your inbox — our AI assistant (disclosed) will help with price and order details.",
+  privateText: "Assalamu alaikum! This is the shop's AI assistant. Tell me which product you want — price, stock and delivery charge will be confirmed from our catalog.",
+};
+export function commentDecision(text: string, rules: CommentRules = defaultCommentRules): "hide" | "private-reply" | "auto-reply" {
+  const n = text.toLowerCase();
+  if (rules.hideWords.some((w) => n.includes(w.toLowerCase()))) return "hide";
+  if (rules.keywordPrivate.some((w) => n.includes(w.toLowerCase()))) return "private-reply";
+  return "auto-reply";
+}
+
+/**
+ * Wire a parsed Meta event into the Phase 2 conversation engine.
+ * In-memory engine until DB phase. Batch flush is scheduled by the route;
+ * tests pass flushNow. Reply text comes from the grounded engine; sending
+ * goes through the adapter (not_configured without a token).
+ */
+export type HandlerDeps = {
+  engine: EngineState; brain?: Brain; adapter: ChannelAdapter; dedupe: Dedupe;
+  commentRules?: CommentRules; now?: number; flushNow?: boolean;
+};
+export type HandlerResult = { engine: EngineState; action: string; send?: SendResult; conversationId?: string };
+
+export async function handleMetaEvent(ev: MetaEvent, deps: HandlerDeps): Promise<HandlerResult> {
+  const now = deps.now ?? Date.now();
+  const brain = deps.brain ?? seedBrain;
+  if (ev.isEcho) return { engine: deps.engine, action: "ignored_echo" };
+  if (deps.dedupe.check(ev.providerMessageId)) return { engine: deps.engine, action: "duplicate_ignored" };
+
+  if (ev.kind === "comment") {
+    if (ev.verb && ev.verb !== "add") return { engine: deps.engine, action: "comment_ignored_verb" };
+    const decision = commentDecision(ev.commentText ?? "", deps.commentRules);
+    const rules = deps.commentRules ?? defaultCommentRules;
+    if (!ev.commentId) return { engine: deps.engine, action: "comment_no_id" };
+    const send = decision === "hide" ? await deps.adapter.hideComment(ev.commentId)
+      : decision === "private-reply" ? await deps.adapter.privateReply(ev.commentId, rules.privateText)
+      : await deps.adapter.replyToComment(ev.commentId, rules.autoReplyText);
+    return { engine: deps.engine, action: `comment_${decision}`, send };
+  }
+
+  const psid = ev.senderId ?? "unknown";
+  const convId = `meta-${psid}`;
+  let engine = deps.engine;
+  if (!engine.conversations.some((c) => c.id === convId)) {
+    engine = { ...engine, conversations: [...engine.conversations, {
+      id: convId, customer: `Messenger customer ${psid.slice(-4)}`, channel: "Messenger (simulated)",
+      mode: "ai", status: "open", unread: 0, messages: [], pendingIds: [], batchDueAt: null, autoRevertAt: null,
+    }] };
+  }
+  const text = ev.kind === "postback" ? (ev.postbackPayload ?? ev.text ?? "") :
+    ev.text ?? (ev.attachments.length ? `[${ev.attachments.map((a) => a.type).join(", ")} attachment — photo/voice handling is Phase 4]` : "");
+  if (!text) return { engine, action: "ignored_empty", conversationId: convId };
+  engine = receiveMessage(engine, convId, text, now);
+  if (!deps.flushNow) return { engine, action: "batched_15s", conversationId: convId };
+
+  const before = engine.conversations.find((c) => c.id === convId)?.messages.length ?? 0;
+  engine = flushBatch(engine, brain, convId, now);
+  const conv = engine.conversations.find((c) => c.id === convId);
+  const reply = conv?.messages.slice(before).find((m) => m.from === "cbot");
+  if (!reply) return { engine, action: "no_reply_stopped_or_human", conversationId: convId };
+  const lastCustomerAt = Math.max(...(conv?.messages.filter((m) => m.from === "customer").map((m) => m.at) ?? [now]));
+  const send = await deps.adapter.sendText(psid, reply.text, lastCustomerAt);
+  return { engine, action: send.ok ? "replied" : `reply_${send.error}`, send, conversationId: convId };
+}
+
+/** Process-lifetime server store (until DB phase). Explicitly not durable. */
+export const serverStore: { engine: EngineState; dedupe: Dedupe; timers: Map<string, ReturnType<typeof setTimeout>> } = {
+  engine: seedEngine(), dedupe: new Dedupe(), timers: new Map(),
+};
