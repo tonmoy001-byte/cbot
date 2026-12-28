@@ -13,6 +13,6 @@ export default function DemoLogin() {
       <button className="w-full rounded-full bg-moss px-5 py-3 font-semibold text-white">Continue</button>
       {msg && <p className="text-sm text-muted" role="status">{msg}</p>}
     </form>
-    <Link className="mt-4 rounded-full bg-ink px-5 py-3 text-center font-semibold text-white" href="/dashboard">Open demo dashboard</Link>
+    <Link className="mt-4 rounded-full bg-ink px-5 py-3 text-center font-semibold text-black" href="/dashboard">Open demo dashboard</Link>
   </main>;
 }

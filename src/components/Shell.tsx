@@ -1,31 +1,122 @@
+"use client";
 import Link from "next/link";
+import { usePathname } from "next/navigation";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { demoShop, navGroups } from "@/lib/seed";
+import Icon from "./icons";
+
+const iconFor: Record<string, string> = {
+  Overview: "grid", Inbox: "inbox", Notifications: "bell", Comments: "message", Orders: "package",
+  Analytics: "chart", Products: "box", Knowledge: "book", "Saved replies": "zap", Delivery: "truck",
+  Offers: "tag", "Agent Desk": "bot", "Photo + voice": "mic", "Follow-ups": "repeat", Broadcasts: "megaphone",
+  "Leads + bookings": "users", "Courier + SMS": "truck", "Website widget + shop": "globe", "Social scheduler": "calendar",
+  "Business profile": "building", "Setup checklist": "check", Channels: "plug", "Credits + usage": "coins",
+  Billing: "card", "Team + calls": "phone", Developers: "code", Inventory: "warehouse", Help: "help", Feedback: "message",
+};
+const badgeFor: Record<string, string> = { Inbox: "1", Notifications: "3", Orders: "0" };
+
 export default function Shell({ title, children }: { title: string; children: React.ReactNode }) {
-  return <div className="mx-auto grid min-h-screen w-full max-w-[1400px] lg:grid-cols-[260px_minmax(0,1fr)]">
-    <aside className="border-b border-line p-5 lg:border-b-0 lg:border-r">
-      <Link href="/" className="text-2xl font-black">cbot<span className="text-signal">.</span></Link>
-      <div className="mt-4 rounded-2xl bg-card p-4 text-sm">
-        <p className="font-bold">{demoShop.name}</p>
-        <p className="mt-1 text-muted">{demoShop.owner} · {demoShop.role}</p>
-        <p className="mt-2 inline-block rounded-full bg-paper px-2 py-1 text-xs font-semibold">Demo workspace</p>
+  const pathname = usePathname();
+  const [query, setQuery] = useState("");
+  const [onDuty, setOnDuty] = useState(true);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const searchRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "/" && !(e.target instanceof HTMLInputElement) && !(e.target instanceof HTMLTextAreaElement)) { e.preventDefault(); searchRef.current?.focus(); }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+  const groups = useMemo(() => navGroups.map((g) => ({
+    ...g,
+    items: g.items.filter(([label]) => label.toLowerCase().includes(query.trim().toLowerCase())),
+  })).filter((g) => g.items.length > 0), [query]);
+
+  const sidebar = (
+    <div className="flex h-full flex-col">
+      <div className="flex items-center justify-between px-5 pb-2 pt-5">
+        <Link href="/" className="text-[26px] font-extrabold tracking-tight text-white">cbot<span className="text-signal">.</span></Link>
+        <span className="rounded-full bg-sidebar-soft px-2 py-0.5 text-[11px] font-semibold text-lime">Demo</span>
       </div>
-      <nav className="mt-5 grid grid-cols-2 gap-4 sm:grid-cols-4 lg:grid-cols-1" aria-label="Dashboard">
-        {navGroups.map((g) => <div key={g.title} className="min-w-0">
-          <p className="text-sm font-bold text-muted">{g.title}</p>
-          <ul className="mt-2 space-y-1">
-            {g.items.map(([label, href, phase]) => <li key={label}>{href === "#" ?
-              <span className="flex items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-sm text-muted"><span className="truncate">{label}</span><span className="shrink-0 text-[11px]">{phase}</span></span> :
-              <Link className="flex items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-sm font-medium hover:bg-card" href={href}><span className="truncate">{label}</span><span className="shrink-0 text-[11px] text-muted">{phase}</span></Link>}</li>)}
-          </ul>
-        </div>)}
+      <div className="mx-3 mt-3 flex items-center gap-3 rounded-xl bg-sidebar-soft px-3 py-3">
+        <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-moss text-sm font-bold text-white">DG</span>
+        <span className="min-w-0">
+          <span className="block truncate text-sm font-semibold text-white">{demoShop.name}</span>
+          <span className="block truncate text-xs text-sidebar-text">{demoShop.owner} · {demoShop.role}</span>
+        </span>
+      </div>
+      <nav className="mt-4 flex-1 overflow-y-auto px-3 pb-4" aria-label="Dashboard">
+        {groups.map((g) => (
+          <div key={g.title} className="mt-4 first:mt-0">
+            <p className="px-2 text-xs font-medium text-muted">{g.title}</p>
+            <ul className="mt-1.5 space-y-0.5">
+              {g.items.map(([label, href]) => {
+                const active = href !== "#" && pathname === href.split("#")[0] && (label !== "Overview" || pathname === "/dashboard");
+                const inner = <>
+                  <Icon name={iconFor[label] ?? "grid"} className="h-[17px] w-[17px] shrink-0" />
+                  <span className="min-w-0 flex-1 truncate">{label}</span>
+                  {badgeFor[label] && badgeFor[label] !== "0" && <span className="rounded-full bg-signal px-1.5 py-px text-[11px] font-bold text-white">{badgeFor[label]}</span>}
+                </>;
+                return <li key={label}>{href === "#"
+                  ? <span className="flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm text-sidebar-text">{inner}</span>
+                  : <Link href={href} aria-current={active ? "page" : undefined} onClick={() => setMenuOpen(false)}
+                      className={`flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm ${active ? "bg-sidebar-soft font-semibold text-white shadow-[inset_0_0_0_1px_var(--line)]" : "font-medium text-sidebar-text hover:bg-sidebar-soft hover:text-white"}`}>{inner}</Link>}
+                </li>;
+              })}
+            </ul>
+          </div>
+        ))}
+        {groups.length === 0 && <p className="px-2 pt-4 text-sm text-sidebar-text">No match for “{query}”.</p>}
       </nav>
-    </aside>
-    <main className="min-w-0 p-5 sm:p-8">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div><h1 className="break-words text-3xl font-black">{title}</h1><p className="mt-1 text-sm text-muted">Phase 8 platform code ready, keys later. Demo store only — nothing is connected to a real channel, payment, phone or AI provider yet.</p></div>
-        <Link className="rounded-full border border-line bg-card px-4 py-2 text-sm font-semibold" href="/">Landing</Link>
+      <div className="border-t border-white/10 px-5 py-4 text-xs leading-5 text-sidebar-text">
+        Demo workspace. No channel, payment or AI provider connected yet.
       </div>
-      {children}
-    </main>
-  </div>;
+    </div>
+  );
+
+  return (
+    <div className="min-h-screen lg:grid lg:grid-cols-[248px_minmax(0,1fr)]">
+      <aside className="sticky top-0 hidden h-screen border-r border-line bg-sidebar lg:block">{sidebar}</aside>
+      <div className="min-w-0">
+        <header className="glass sticky top-0 z-30 border-x-0 border-t-0">
+          <div className="mx-auto flex max-w-[1240px] flex-wrap items-center gap-2 px-4 py-3 sm:px-6">
+            <button className="rounded-lg border border-line bg-card px-3 py-2 text-sm font-semibold lg:hidden" onClick={() => setMenuOpen(!menuOpen)} aria-expanded={menuOpen}>
+              {menuOpen ? "Close menu" : "Menu"}
+            </button>
+            <Link href="/" className="text-xl font-extrabold tracking-tight lg:hidden">cbot<span className="text-signal">.</span></Link>
+            <label className="relative order-3 w-full sm:order-none sm:w-auto sm:flex-1 sm:max-w-sm">
+              <span className="sr-only">Search dashboard</span>
+              <Icon name="search" className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted" />
+              <input ref={searchRef} value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search…  ( / )"
+                className="w-full rounded-lg border border-line bg-card py-2 pl-9 pr-4 text-sm placeholder:text-muted" />
+            </label>
+            <div className="ml-auto flex items-center gap-2">
+              <button onClick={() => setOnDuty(!onDuty)} aria-pressed={onDuty}
+                className={`flex items-center gap-2 rounded-full border px-3 py-2 text-sm font-semibold ${onDuty ? "border-moss bg-tint text-moss" : "border-line bg-card text-muted"}`}>
+                <span className={`h-2 w-2 rounded-full ${onDuty ? "live-dot bg-moss" : "bg-muted"}`} />
+                {onDuty ? "On duty" : "Off duty"}
+              </button>
+              <Link href="/dashboard/billing" className="tabular rounded-full bg-ink px-3.5 py-2 text-sm font-semibold text-black hover:bg-white">
+                {demoShop.credits} credits
+              </Link>
+            </div>
+          </div>
+          {menuOpen && <div className="max-h-[70vh] overflow-y-auto bg-sidebar lg:hidden">{sidebar}</div>}
+        </header>
+        <main className="mx-auto w-full max-w-[1240px] px-4 pb-14 pt-6 sm:px-6">
+          <div className="flex flex-wrap items-end justify-between gap-3">
+            <div className="min-w-0">
+              <h1 className="break-words text-[28px] font-extrabold leading-tight tracking-tight sm:text-[32px]">{title}</h1>
+              <p className="mt-1 text-sm text-muted">{demoShop.name} · demo data, nothing connected yet</p>
+            </div>
+            <Link href="/dashboard/inbox" className="flex items-center gap-2 rounded-full bg-moss px-4 py-2.5 text-sm font-semibold text-white hover:bg-moss-deep">
+              Open inbox <Icon name="arrow" className="h-4 w-4" />
+            </Link>
+          </div>
+          {children}
+        </main>
+      </div>
+    </div>
+  );
 }
