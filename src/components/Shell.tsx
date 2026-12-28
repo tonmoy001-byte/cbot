@@ -22,7 +22,7 @@ export default function Shell({ title, children }: { title: string; children: Re
     </aside>
     <main className="min-w-0 p-5 sm:p-8">
       <div className="flex flex-wrap items-start justify-between gap-3">
-        <div><h1 className="break-words text-3xl font-black">{title}</h1><p className="mt-1 text-sm text-muted">Phase 7 surfaces code ready, keys later. Nothing is connected to a real channel, payment or AI provider yet.</p></div>
+        <div><h1 className="break-words text-3xl font-black">{title}</h1><p className="mt-1 text-sm text-muted">Phase 8 platform code ready, keys later. Demo store only — nothing is connected to a real channel, payment, phone or AI provider yet.</p></div>
         <Link className="rounded-full border border-line bg-card px-4 py-2 text-sm font-semibold" href="/">Landing</Link>
       </div>
       {children}
