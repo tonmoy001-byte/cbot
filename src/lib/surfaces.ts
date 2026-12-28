@@ -1,6 +1,7 @@
 // Phase 7 surfaces: website widget, shop, social scheduler, IG/WhatsApp/TikTok.
 // Credential-gated, fail-closed. Nothing real is sent or published without keys.
 import { answer, bdt, cappedDiscount, findDelivery, type Brain } from "./catalog";
+import { resolveWelcome, seedWelcome, type Outbound } from "./sequence";
 
 let seq = 9000;
 const id = (p: string) => `${p}${++seq}`;
@@ -10,7 +11,7 @@ export type AdapterResult = { ok: boolean; status: string; detail?: string };
 // ---------- Website chat widget ----------
 export const WIDGET_DAILY_LIMIT = 200;
 export const AI_DISCLOSURE = "You are chatting with an AI assistant (cbot). A human can take over anytime — type 'human'.";
-export type WidgetMessage = { seq: number; visitorId: string; from: "visitor" | "ai"; text: string; at: number; source?: string };
+export type WidgetMessage = { seq: number; visitorId: string; from: "visitor" | "ai"; text: string; at: number; source?: string; sequence?: Outbound[] };
 export type WidgetStore = { messages: WidgetMessage[]; counts: Record<string, number>; nextSeq: number };
 export const createWidgetStore = (): WidgetStore => ({ messages: [], counts: {}, nextSeq: 1 });
 
@@ -33,9 +34,13 @@ export function postWidgetMessage(
     ? { text: "Handover requested — a human agent will reply here. (Demo: no human is connected yet.)", source: "handover" }
     : answer(clean, brain);
   const firstForVisitor = !store.messages.some((m) => m.visitorId === visitorId);
+  const sequence = firstForVisitor ? resolveWelcome(seedWelcome, brain) : undefined;
+  const welcomeText = sequence?.map((o) => o.kind === "cards"
+    ? o.cards.map((c) => `${c.title} — ${c.subtitle}`).join("\n")
+    : o.kind === "media" ? (o.caption ?? o.url) : o.text).join("\n");
   const reply: WidgetMessage = {
-    seq: store.nextSeq + 1, visitorId, from: "ai", at: now, source: a.source,
-    text: (firstForVisitor ? `${AI_DISCLOSURE}\n` : "") + a.text,
+    seq: store.nextSeq + 1, visitorId, from: "ai", at: now, source: a.source, sequence,
+    text: (firstForVisitor ? `${AI_DISCLOSURE}\n${welcomeText}\n` : "") + a.text,
   };
   const next: WidgetStore = {
     messages: [...store.messages, visitorMsg, reply].slice(-2000),

@@ -1,6 +1,7 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { seedBrain, type Brain } from "./catalog";
-import { flushBatch, receiveMessage, seedEngine, type EngineState } from "./conversation";
+import { applyPayload, flushBatch, outboundText, receiveMessage, seedEngine, type EngineState } from "./conversation";
+import type { Outbound } from "./sequence";
 import { downloadAttachment, processPhoto, processVoice, type MediaAdapters, type MediaConfig } from "./media";
 
 /**
@@ -89,7 +90,7 @@ export function parseWebhook(payload: unknown): MetaEvent[] {
         const msg = obj(m.message);
         const atts = Array.isArray(msg.attachments) ? msg.attachments : [];
         events.push({
-          ...base, kind: "message", providerMessageId: str(msg.mid), text: str(msg.text),
+          ...base, kind: "message", providerMessageId: str(msg.mid), text: str(msg.text), postbackPayload: str(obj(msg.quick_reply).payload),
           isEcho: msg.is_echo === true,
           attachments: atts.map((a) => { const x = obj(a); return { type: str(x.type) ?? "unknown", url: str(obj(x.payload).url) }; }),
         });
@@ -132,12 +133,14 @@ export const within24hWindow = (lastCustomerAt: number | null | undefined, now =
   typeof lastCustomerAt === "number" && now - lastCustomerAt < WINDOW_MS;
 
 export type SendResult = { ok: boolean; error?: "not_configured" | "window_expired" | "graph_error"; detail?: string; providerMessageId?: string };
-export type Card = { title: string; subtitle?: string; buttons?: { title: string; payload: string }[] };
+export type Card = { title: string; subtitle?: string; imageUrl?: string; buttons?: { title: string; payload?: string; url?: string }[] };
 
 export interface ChannelAdapter {
   sendText(psid: string, text: string, lastCustomerAt?: number | null): Promise<SendResult>;
   sendCards(psid: string, cards: Card[], lastCustomerAt?: number | null): Promise<SendResult>;
   sendQuickReplies(psid: string, text: string, replies: { title: string; payload: string }[], lastCustomerAt?: number | null): Promise<SendResult>;
+  sendMedia(psid: string, media: "image" | "video" | "audio", url: string, lastCustomerAt?: number | null): Promise<SendResult>;
+  sendOutbound(psid: string, out: Outbound, lastCustomerAt?: number | null): Promise<SendResult>;
   replyToComment(commentId: string, text: string): Promise<SendResult>;
   hideComment(commentId: string): Promise<SendResult>;
   privateReply(commentId: string, text: string): Promise<SendResult>;
@@ -174,7 +177,7 @@ export class MetaChannelAdapter implements ChannelAdapter {
   async sendCards(psid: string, cards: Card[], lastCustomerAt?: number | null) {
     return this.windowGate(lastCustomerAt) ?? this.graph("me/messages", {
       recipient: { id: psid }, messaging_type: "RESPONSE",
-      message: { attachment: { type: "template", payload: { template_type: "generic", elements: cards.map((c) => ({ title: c.title, subtitle: c.subtitle, buttons: (c.buttons ?? []).map((b) => ({ type: "postback", title: b.title, payload: b.payload })) })) } } },
+      message: { attachment: { type: "template", payload: { template_type: "generic", elements: cards.slice(0, 10).map((c) => ({ title: c.title.slice(0, 80), subtitle: c.subtitle?.slice(0, 80), ...(c.imageUrl ? { image_url: c.imageUrl } : {}), buttons: (c.buttons ?? []).slice(0, 3).map((b) => b.url ? { type: "web_url", title: b.title.slice(0, 20), url: b.url } : { type: "postback", title: b.title.slice(0, 20), payload: b.payload }) })) } } },
     });
   }
   async sendQuickReplies(psid: string, text: string, replies: { title: string; payload: string }[], lastCustomerAt?: number | null) {
@@ -182,6 +185,27 @@ export class MetaChannelAdapter implements ChannelAdapter {
       recipient: { id: psid }, messaging_type: "RESPONSE",
       message: { text, quick_replies: replies.map((r) => ({ content_type: "text", title: r.title, payload: r.payload })) },
     });
+  }
+  async sendMedia(psid: string, media: "image" | "video" | "audio", url: string, lastCustomerAt?: number | null) {
+    if (!/^https:\/\//.test(url)) return { ok: false, error: "graph_error" as const, detail: "Media URL must be public https — nothing sent" };
+    return this.windowGate(lastCustomerAt) ?? this.graph("me/messages", {
+      recipient: { id: psid }, messaging_type: "RESPONSE",
+      message: { attachment: { type: media, payload: { url, is_reusable: false } } },
+    });
+  }
+  /** Send one sequence step. Cards without image still send (generic template); text fallback on card failure handled by caller. */
+  async sendOutbound(psid: string, out: Outbound, lastCustomerAt?: number | null): Promise<SendResult> {
+    if (out.kind === "text") return this.sendText(psid, out.text, lastCustomerAt);
+    if (out.kind === "media") {
+      const r = await this.sendMedia(psid, out.media, out.url, lastCustomerAt);
+      if (r.ok && out.caption) return this.sendText(psid, out.caption, lastCustomerAt);
+      return r;
+    }
+    if (out.kind === "cards") {
+      const r = await this.sendCards(psid, out.cards, lastCustomerAt);
+      return r.ok ? r : this.sendText(psid, outboundText(out), lastCustomerAt);
+    }
+    return this.sendQuickReplies(psid, out.text, out.replies, lastCustomerAt);
   }
   replyToComment(commentId: string, text: string) { return this.graph(`${commentId}/comments`, { message: text }); }
   hideComment(commentId: string) { return this.graph(commentId, { is_hidden: true }); }
@@ -210,7 +234,7 @@ export function commentDecision(text: string, rules: CommentRules = defaultComme
  */
 export type HandlerDeps = {
   engine: EngineState; brain?: Brain; adapter: ChannelAdapter; dedupe: Dedupe;
-  commentRules?: CommentRules; now?: number; flushNow?: boolean;
+  commentRules?: CommentRules; now?: number; flushNow?: boolean; origin?: string;
   media?: { adapters: MediaAdapters; pricing: Pick<MediaConfig, "photoCredits" | "voiceCredits" | "matchThreshold"> };
 };
 export type HandlerResult = { engine: EngineState; action: string; send?: SendResult; conversationId?: string };
@@ -240,6 +264,16 @@ export async function handleMetaEvent(ev: MetaEvent, deps: HandlerDeps): Promise
       id: convId, customer: `Messenger customer ${psid.slice(-4)}`, channel: "Messenger (simulated)",
       mode: "ai", status: "open", unread: 0, messages: [], pendingIds: [], batchDueAt: null, autoRevertAt: null,
     }] };
+  }
+  const tapPayload = ev.kind === "postback" ? ev.postbackPayload : ev.postbackPayload?.startsWith("CBOT_") ? ev.postbackPayload : undefined;
+  if (tapPayload?.startsWith("CBOT_")) {
+    const beforeTap = engine.conversations.find((c) => c.id === convId)?.messages.length ?? 0;
+    engine = applyPayload(engine, brain, convId, tapPayload, now, deps.origin);
+    const convTap = engine.conversations.find((c) => c.id === convId);
+    const outs = convTap?.messages.slice(beforeTap).flatMap((m) => m.outbound ? [m.outbound] : []) ?? [];
+    let send: SendResult | undefined;
+    for (const out of outs) { send = await deps.adapter.sendOutbound(psid, out, now); if (!send.ok) break; }
+    return { engine, action: send && !send.ok ? `payload_send_${send.error}` : "payload_replied", send, conversationId: convId };
   }
   const mediaAtt = ev.attachments.find((a) => a.type === "image" || a.type === "audio");
   if (mediaAtt && ev.kind === "message") {
@@ -283,13 +317,20 @@ export async function handleMetaEvent(ev: MetaEvent, deps: HandlerDeps): Promise
   if (!deps.flushNow) return { engine, action: "batched_15s", conversationId: convId };
 
   const before = engine.conversations.find((c) => c.id === convId)?.messages.length ?? 0;
-  engine = flushBatch(engine, brain, convId, now);
+  engine = flushBatch(engine, brain, convId, now, { origin: deps.origin });
   const conv = engine.conversations.find((c) => c.id === convId);
-  const reply = conv?.messages.slice(before).find((m) => m.from === "cbot");
-  if (!reply) return { engine, action: "no_reply_stopped_or_human", conversationId: convId };
+  const replies = conv?.messages.slice(before).filter((m) => m.from === "cbot") ?? [];
+  if (!replies.length) return { engine, action: "no_reply_stopped_or_human", conversationId: convId };
   const lastCustomerAt = Math.max(...(conv?.messages.filter((m) => m.from === "customer").map((m) => m.at) ?? [now]));
-  const send = await deps.adapter.sendText(psid, reply.text, lastCustomerAt);
-  return { engine, action: send.ok ? "replied" : `reply_${send.error}`, send, conversationId: convId };
+  let send: SendResult | undefined;
+  for (const reply of replies) {
+    send = reply.outbound
+      ? await deps.adapter.sendOutbound(psid, reply.outbound, lastCustomerAt)
+      : await deps.adapter.sendText(psid, reply.text, lastCustomerAt);
+    if (!send.ok) break;
+    if (reply.outbound?.kind === "media") { /* caption handled in adapter */ }
+  }
+  return { engine, action: send?.ok ? "replied" : `reply_${send?.error}`, send, conversationId: convId };
 }
 
 /** Process-lifetime server store (until DB phase). Explicitly not durable. */

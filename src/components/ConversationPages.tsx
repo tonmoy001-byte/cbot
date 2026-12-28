@@ -2,9 +2,10 @@
 import { useEffect, useMemo, useState } from "react";
 import { bdt, seedBrain, type Brain } from "@/lib/catalog";
 import {
-  autoRevert, createOrder, flushBatch, humanReply, markDone, markRead, receiveMessage,
-  seedEngine, setMode, setOrderStatus, type EngineState, type Order,
+  applyPayload, autoRevert, createOrder, flushBatch, humanReply, markDone, markRead, newCustomerConversation, receiveMessage,
+  seedEngine, setMode, setOrderStatus, type EngineState, type Message, type Order,
 } from "@/lib/conversation";
+import { normalizeWelcome, slashMatches } from "@/lib/sequence";
 import { MockMediaAdapters, processPhoto, processVoice } from "@/lib/media";
 import { normalizeEngine, usageCsv } from "@/lib/billing";
 
@@ -15,7 +16,9 @@ function useEngine() {
   useEffect(() => {
     try {
       const raw = localStorage.getItem("cbot-engine-v1");
-      if (raw) setState(normalizeEngine(JSON.parse(raw)));
+      const welcomeRaw = localStorage.getItem("cbot-welcome-v1");
+      if (raw) { const e = normalizeEngine(JSON.parse(raw)); if (welcomeRaw) e.welcome = normalizeWelcome(JSON.parse(welcomeRaw)); setState(e); }
+      else if (welcomeRaw) setState({ ...seedEngine(), welcome: normalizeWelcome(JSON.parse(welcomeRaw)) });
       const b = localStorage.getItem("cbot-brain-v1");
       if (b) setBrain(JSON.parse(b));
     } catch {}
@@ -30,6 +33,32 @@ const btn = "rounded-full bg-moss px-4 py-2 text-sm font-bold text-white disable
 const ghost = "rounded-full border border-line bg-paper px-3 py-1.5 text-sm font-semibold";
 function Note({ children }: { children: React.ReactNode }) { return <p className="mt-4 rounded-2xl bg-paper p-3 text-sm text-muted">{children}</p>; }
 const time = (at: number) => new Date(at).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
+
+
+function MessageBubble({ m, onTap }: { m: Message; onTap: (payload: string) => void }) {
+  const o = m.outbound;
+  if (o?.kind === "cards") return <div className="max-w-[96%]">
+    <div className="flex gap-2 overflow-x-auto pb-1">{o.cards.map((c) =>
+      <article key={c.title} className="w-52 shrink-0 rounded-2xl border border-line bg-paper p-3">
+        <div className="flex h-20 items-center justify-center rounded-xl bg-card text-sm font-black">{c.imageUrl ? "Photo" : "No photo yet"}</div>
+        <h4 className="mt-2 text-sm font-bold">{c.title}</h4><p className="text-xs text-muted">{c.subtitle}</p>
+        <div className="mt-2 space-y-1">{c.buttons.map((b) => b.url
+          ? <a key={b.title} href={b.url} className="block rounded-full bg-moss px-3 py-1.5 text-center text-xs font-bold text-white">{b.title}</a>
+          : <button key={b.title} onClick={() => b.payload && onTap(b.payload)} className="block w-full rounded-full bg-moss px-3 py-1.5 text-xs font-bold text-white">{b.title}</button>)}</div>
+      </article>)}</div>
+    <p className="mt-1 text-xs opacity-70">cbot card · {m.meta}</p></div>;
+  if (o?.kind === "quick-replies") return <div className="max-w-[92%]">
+    <p className="rounded-2xl bg-paper p-3 text-sm">{o.text}</p>
+    <div className="mt-2 flex flex-wrap gap-1.5">{o.replies.map((r) =>
+      <button key={r.payload} onClick={() => onTap(r.payload)} className="rounded-full border border-moss px-3 py-1 text-xs font-bold">{r.title}</button>)}</div>
+    <p className="mt-1 text-xs opacity-70">cbot · {m.meta}</p></div>;
+  if (o?.kind === "media") return <div className="max-w-[92%] rounded-2xl bg-paper p-3 text-sm">
+    <b>{o.media}</b><p className="mt-1 break-words">{o.caption ?? o.url}</p>
+    <p className="mt-1 text-xs opacity-70">cbot · {m.meta}</p></div>;
+  return <div className={`max-w-[92%] rounded-2xl p-3 text-sm ${m.from === "customer" ? "ml-auto bg-moss text-white" : m.from === "system" ? "mx-auto bg-paper text-center text-muted" : "bg-paper"}`}>
+    <p className="whitespace-pre-wrap break-words">{m.text}</p>
+    <p className="mt-1 text-xs opacity-70">{m.from} · {time(m.at)}{m.meta ? ` · ${m.meta}` : ""}</p></div>;
+}
 
 export function InboxPage() {
   const { state, save, brain, mounted } = useEngine();
@@ -76,13 +105,15 @@ export function InboxPage() {
   if (!mounted) return <Note>Loading demo inbox…</Note>;
   if (!active) return <Note>No conversations.</Note>;
   return <div className="mt-6 min-w-0 space-y-4">
-    <Note>Phase 2–4 simulated Messenger only (photo/voice = labelled mock providers). No real Page connected. Messages batch for 15 seconds, saved replies are free, AI reply charges 1 demo credit, failed/stopped/human = no charge. State saves in this browser.</Note>
+    <Note>Simulator: new customer first message e welcome sequence free jay, product reply er pore card ashe, card/category button tap kora jay. Saved reply picker: human reply box e / likhun. State saves in this browser.</Note>
     <section className={`${card} flex flex-wrap items-center gap-3 text-sm`}>
       <b>Credits: {state.credits}</b><span className="text-muted">Trial {state.trialDaysLeft} days (demo)</span>
       <span className={`rounded-full px-2 py-1 text-xs font-bold ${state.assistantStopped ? "bg-signal text-white" : "bg-paper"}`}>{state.assistantStopped ? "Assistant STOPPED (demo)" : "Assistant on (demo)"}</span>
       <button className={ghost} onClick={() => save({ ...state, assistantStopped: !state.assistantStopped })}>{state.assistantStopped ? "Restart assistant (demo)" : "Stop assistant — trial ended (demo)"}</button>
       <label className="flex items-center gap-2"><input type="checkbox" checked={failNext} onChange={(e) => setFailNext(e.target.checked)} /> Fail next AI job (test no-charge)</label>
       <button className={ghost} onClick={() => { localStorage.removeItem("cbot-engine-v1"); save(seedEngine()); }}>Reset demo</button>
+      <button className={btn} onClick={() => { const r = newCustomerConversation(state); save(receiveMessage(r.state, r.id, "hi")); setActiveId(r.id); setTab("chats"); }}>New customer: first “hi”</button>
+      <a className={ghost} href="/dashboard/welcome">Edit welcome sequence</a>
     </section>
     <div className="grid min-w-0 grid-cols-1 gap-4 xl:grid-cols-[320px_minmax(0,1fr)]">
       <section className={card}>
@@ -113,13 +144,10 @@ export function InboxPage() {
           </div>
         </div>
         <div className="mt-4 space-y-3">{active.messages.map((m) =>
-          <div key={m.id} className={`max-w-[92%] rounded-2xl p-3 text-sm ${m.from === "customer" ? "ml-auto bg-moss text-white" : m.from === "system" ? "mx-auto bg-paper text-center text-muted" : "bg-paper"}`}>
-            <p className="break-words">{m.text}</p>
-            <p className="mt-1 text-xs opacity-70">{m.from} · {time(m.at)}{m.meta ? ` · ${m.meta}` : ""}</p>
-          </div>)}</div>
+          <MessageBubble key={m.id} m={m} onTap={(payload) => save(applyPayload(state, brain, active.id, payload, Date.now(), window.location.origin))} />)}</div>
         {countdown !== null && <p className="mt-4 rounded-2xl bg-paper p-3 text-sm font-semibold">Batching {active.pendingIds.length} message(s) — AI replies in {countdown}s (15s wait). <button className={`${ghost} ml-2`} onClick={() => { save(flushBatch(state, brain, active.id, Date.now(), { failAi: failNext })); setFailNext(false); }}>Flush now (demo)</button></p>}
         <h3 className="mt-5 font-bold">Simulate customer message</h3>
-        <div className="mt-2 flex flex-wrap gap-2">{["earbuds dam koto?", "delivery time koto?", "iPhone price koto?", "T-shirt L size ache?", "warranty ache?"].map((s) =>
+        <div className="mt-2 flex flex-wrap gap-2">{["hi", "earbuds dam koto?", "product dekhte chai", "delivery time koto?", "iPhone price koto?", "T-shirt L size ache?", "warranty ache?"].map((s) =>
           <button key={s} className={ghost} onClick={() => sendSim(s)}>{s}</button>)}</div>
         <h3 className="mt-5 font-bold">Simulate photo / voice (mock providers, labelled)</h3>
         <p className="mt-1 text-sm text-muted">Photo job 2 credits, voice job 3 credits, failed job 0. Low-confidence photo hands over without naming a product. Voice reply is text — no TTS.</p>
@@ -133,7 +161,14 @@ export function InboxPage() {
           <button className={ghost} onClick={() => sendVoice("voice fail")}>🎙️ Voice: STT fails</button>
         </div>
         <div className="mt-3 flex gap-2"><input className={input} placeholder="Customer message (simulated)" value={sim} onChange={(e) => setSim(e.target.value)} onKeyDown={(e) => e.key === "Enter" && sendSim(sim)} /><button className={btn} onClick={() => sendSim(sim)}>Receive</button></div>
-        {active.mode === "human" && <div className="mt-3 flex gap-2"><input className={input} placeholder="Human reply (simulated send)" value={human} onChange={(e) => setHuman(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && human.trim()) { save(humanReply(state, active.id, human.trim())); setHuman(""); } }} />
+        {active.mode === "human" && slashMatches(human, brain.savedReplies).length > 0 &&
+          <div className="mt-3 space-y-1" aria-label="Saved reply picker">
+            {slashMatches(human, brain.savedReplies).map((r) =>
+              <button key={r.id} className="block w-full rounded-xl bg-paper px-3 py-2 text-left text-sm"
+                onClick={() => setHuman(r.answer)}>
+                <b>/{r.shortcut ?? r.trigger}</b> · {r.answer}</button>)}
+          </div>}
+        {active.mode === "human" && <div className="mt-3 flex gap-2"><input className={input} placeholder="Human reply — / likhle saved replies" value={human} onChange={(e) => setHuman(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && human.trim()) { save(humanReply(state, active.id, human.trim())); setHuman(""); } }} />
           <button className={btn} onClick={() => { if (human.trim()) { save(humanReply(state, active.id, human.trim())); setHuman(""); } }}>Reply as human</button></div>}
         <h3 className="mt-6 font-bold">Create order from this chat (demo COD)</h3>
         <div className="mt-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">

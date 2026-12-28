@@ -114,7 +114,8 @@ test("handler: message wires into engine, reply attempt not_configured, duplicat
 test("handler sequence: hi then earbuds both reply, no handover lock", async () => {
   const sent: string[] = [];
   const adapter = new MetaChannelAdapter(getMetaConfig({ PAGE_ACCESS_TOKEN: "t" }), async (_url, init) => {
-    sent.push(JSON.parse(init.body).message.text);
+    const msg = JSON.parse(init.body).message;
+    sent.push(msg.text ?? msg.attachment?.payload?.elements?.map((e: { title: string; subtitle: string }) => `${e.title} ${e.subtitle}`).join(" | ") ?? "");
     return { ok: true, status: 200, json: async () => ({ message_id: `mid.${sent.length}` }) };
   });
   const dedupe = new Dedupe();
@@ -125,8 +126,11 @@ test("handler sequence: hi then earbuds both reply, no handover lock", async () 
   assert.equal(r.action, "replied");
   r = await handleMetaEvent(mk("s2", "hi, earbuds dam koto"), { engine: r.engine, adapter, dedupe, flushNow: true });
   assert.equal(r.action, "replied");
-  assert.equal(sent.length, 2);
-  assert.match(sent[0], /cbot AI assistant/);
-  assert.match(sent[1], /৳1,450, stock 18/);
+  // First "hi" = free welcome sequence (greeting, best sellers, cards, categories);
+  // earbuds = grounded text + product card. Welcome only once.
+  assert.equal(sent.length, 6);
+  assert.match(sent[0], /cbot AI/);
+  assert.match(sent[4], /৳1,450, stock 18/);
+  assert.match(sent[5], /Wireless earbuds/);
   assert.equal(r.engine.conversations.find((c) => c.id === "meta-u100")!.mode, "ai");
 });

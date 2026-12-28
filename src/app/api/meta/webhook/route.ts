@@ -40,7 +40,7 @@ export async function POST(req: Request) {
   const actions: string[] = [];
   for (const ev of parseWebhook(payload)) {
     const mediaConfig = getMediaConfig();
-    const r = await handleMetaEvent(ev, { engine: serverStore.engine, adapter, dedupe: serverStore.dedupe, media: { adapters: new HttpMediaAdapters(mediaConfig), pricing: mediaConfig } });
+    const r = await handleMetaEvent(ev, { engine: serverStore.engine, adapter, dedupe: serverStore.dedupe, origin: new URL(req.url).origin, media: { adapters: new HttpMediaAdapters(mediaConfig), pricing: mediaConfig } });
     serverStore.engine = r.engine;
     actions.push(r.action);
     console.info(JSON.stringify({ event: "meta_webhook", kind: ev.kind, action: r.action, pageId: ev.pageId ?? null }));
@@ -53,21 +53,27 @@ export async function POST(req: Request) {
         if (waitMs) await new Promise((resolve) => setTimeout(resolve, waitMs));
         const conv = serverStore.engine.conversations.find((c) => c.id === convId);
         const before = conv?.messages.length ?? 0;
-        serverStore.engine = flushBatch(serverStore.engine, seedBrain, convId);
+        serverStore.engine = flushBatch(serverStore.engine, seedBrain, convId, Date.now(), { origin: new URL(req.url).origin });
         const convAfter = serverStore.engine.conversations.find((c) => c.id === convId);
-        const reply = convAfter?.messages.slice(before).find((m) => m.from === "cbot");
+        const replies = convAfter?.messages.slice(before).filter((m) => m.from === "cbot") ?? [];
+        const reply = replies.at(-1);
         // Phase 9: persist conversation/messages/ledger when DB present.
         await persistMessengerTurn({
           pageId: ev.pageId ?? config.pageId ?? "", psid,
           customerText: ev.text, providerMessageId: ev.providerMessageId,
-          replyText: reply?.text, replyCredit: reply?.meta?.includes("credit 1") ? 1 : 0,
+          replyText: replies.map((m) => m.text).join("\n---\n") || undefined, replyCredit: reply?.meta?.includes("credit 1") ? 1 : 0,
           mode: convAfter?.mode, handoverReason: convAfter?.handoverReason,
           pageAccessToken: config.pageAccessToken,
         }).catch((e) => console.info(JSON.stringify({ event: "meta_persist_failed", detail: String(e).slice(0, 160) })));
-        if (reply && psid) {
+        if (replies.length && psid) {
           const lastCustomerAt = Math.max(...(convAfter?.messages.filter((m) => m.from === "customer").map((m) => m.at) ?? [Date.now()]));
-          const send = await adapter.sendText(psid, reply.text, lastCustomerAt);
-          console.info(JSON.stringify({ event: "meta_reply_send", ok: send.ok, error: send.error ?? null, detail: send.detail ?? null }));
+          for (const reply of replies) {
+            const send = reply.outbound
+              ? await adapter.sendOutbound(psid, reply.outbound, lastCustomerAt)
+              : await adapter.sendText(psid, reply.text, lastCustomerAt);
+            console.info(JSON.stringify({ event: "meta_reply_send", ok: send.ok, error: send.error ?? null, detail: send.detail ?? null, kind: reply.outbound?.kind ?? "text" }));
+            if (!send.ok) break;
+          }
         } else {
           console.info(JSON.stringify({ event: "meta_reply_none", conversationId: convId }));
         }

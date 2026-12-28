@@ -1,7 +1,7 @@
 export type Variant = { label: string; stock: number };
-export type Product = { id: string; sku: string; name: string; aliases: string[]; category: string; priceBdt: number; stock: number; variants: Variant[]; photoLabel: string };
+export type Product = { id: string; sku: string; name: string; aliases: string[]; category: string; priceBdt: number; stock: number; variants: Variant[]; photoLabel: string; imageUrl?: string };
 export type Knowledge = { id: string; question: string; answer: string; keywords: string[] };
-export type SavedReply = { id: string; trigger: string; answer: string };
+export type SavedReply = { id: string; trigger: string; answer: string; shortcut?: string };
 export type DeliveryRule = { id: string; zone: string; aliases: string[]; chargeBdt: number; freeAboveBdt: number | null };
 export type Offer = { id: string; code: string; maxDiscountBdt: number; active: boolean };
 export type Brain = { products: Product[]; categories: string[]; knowledge: Knowledge[]; savedReplies: SavedReply[]; delivery: DeliveryRule[]; offers: Offer[] };
@@ -20,8 +20,8 @@ export const seedBrain: Brain = {
     { id: "k3", question: "Return policy?", answer: "Demo shop policy: unused product can be returned within 3 days with invoice.", keywords: ["return", "ফেরত", "refund"] },
   ],
   savedReplies: [
-    { id: "s1", trigger: "delivery time", answer: "Saved reply (free): Dhaka delivery usually 1–2 working days, outside Dhaka 2–4 working days. Demo policy." },
-    { id: "s2", trigger: "shop open", answer: "Saved reply (free): Demo shop is open 10am–9pm every day." },
+    { id: "s1", trigger: "delivery time", shortcut: "delivery", answer: "Saved reply (free): Dhaka delivery usually 1–2 working days, outside Dhaka 2–4 working days. Demo policy." },
+    { id: "s2", trigger: "shop open", shortcut: "hours", answer: "Saved reply (free): Demo shop is open 10am–9pm every day." },
   ],
   delivery: [
     { id: "d1", zone: "Dhaka", aliases: ["dhaka", "ঢাকা", "inside dhaka"], chargeBdt: 60, freeAboveBdt: 2000 },
