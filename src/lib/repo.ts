@@ -1,0 +1,197 @@
+import { prisma } from "./db";
+import {
+  hashPassword, hashSessionToken, newSessionToken, normalizeEmail,
+  roleAtLeast, slugify, validEmail, validPassword, verifyPassword, type Role,
+} from "./auth";
+import { encryptSecret } from "./crypto";
+import type { EngineState } from "./conversation";
+
+/**
+ * Repository layer (Phase 9). Every function is workspace-scoped: callers
+ * pass the session user's membership, never a bare workspaceId from input.
+ * DATABASE_URL absent => null / {mode:"demo"}; callers keep demo behaviour.
+ */
+export type SessionUser = {
+  userId: string; email: string; name: string | null;
+  workspaceId: string; workspaceSlug: string; workspaceName: string; role: Role;
+};
+
+export async function registerOwner(input: { email: string; password: string; name?: string; shopName: string }) {
+  const db = prisma();
+  if (!db) return { mode: "demo" as const, error: "not_configured" };
+  const email = normalizeEmail(input.email);
+  if (!validEmail(email)) return { mode: "database" as const, error: "invalid_email" };
+  if (!validPassword(input.password)) return { mode: "database" as const, error: "weak_password" };
+  if (!input.shopName.trim()) return { mode: "database" as const, error: "shop_name_required" };
+  if (await db.user.findUnique({ where: { email } })) return { mode: "database" as const, error: "email_taken" };
+  const base = slugify(input.shopName);
+  let slug = base;
+  for (let i = 2; await db.workspace.findUnique({ where: { slug } }); i++) slug = `${base}-${i}`;
+  const passwordHash = await hashPassword(input.password);
+  const user = await db.$transaction(async (tx: typeof db) => {
+    const u = await tx.user.create({ data: { email, name: input.name?.trim() || null, passwordHash } });
+    const w = await tx.workspace.create({ data: { slug, name: input.shopName.trim() } });
+    await tx.membership.create({ data: { userId: u.id, workspaceId: w.id, role: "OWNER", onDuty: true } });
+    await tx.creditAccount.create({ data: { workspaceId: w.id, balance: 50, trialEndsAt: new Date(Date.now() + 7 * 86400_000) } });
+    await tx.activity.create({ data: { workspaceId: w.id, type: "workspace_created", body: "Workspace created, trial 50 credits." } });
+    return { user: u, workspace: w };
+  });
+  const session = await createSession(user.user.id);
+  return { mode: "database" as const, session, workspaceSlug: slug };
+}
+
+export async function login(input: { email: string; password: string }) {
+  const db = prisma();
+  if (!db) return { mode: "demo" as const, error: "not_configured" };
+  const user = await db.user.findUnique({ where: { email: normalizeEmail(input.email) } });
+  // Same error for unknown email / wrong password (no account enumeration).
+  if (!user || !(await verifyPassword(input.password, user.passwordHash)))
+    return { mode: "database" as const, error: "invalid_credentials" };
+  return { mode: "database" as const, session: await createSession(user.id) };
+}
+
+async function createSession(userId: string) {
+  const db = prisma()!;
+  const s = newSessionToken();
+  await db.session.create({ data: { userId, tokenHash: s.tokenHash, expiresAt: s.expiresAt } });
+  return { token: s.token, expiresAt: s.expiresAt };
+}
+
+export async function logout(token: string | null) {
+  const db = prisma();
+  if (!db || !token) return;
+  await db.session.updateMany({ where: { tokenHash: hashSessionToken(token) }, data: { revokedAt: new Date() } });
+}
+
+/** Resolve cookie token -> user + first workspace membership (isolation root). */
+export async function sessionUser(token: string | null, workspaceSlug?: string): Promise<SessionUser | null> {
+  const db = prisma();
+  if (!db || !token) return null;
+  const session = await db.session.findUnique({
+    where: { tokenHash: hashSessionToken(token) },
+    include: { user: { include: { memberships: { include: { workspace: true }, orderBy: { createdAt: "asc" } } } } },
+  });
+  if (!session || session.revokedAt || session.expiresAt < new Date()) return null;
+  const membership = workspaceSlug
+    ? session.user.memberships.find((m: { workspace: { slug: string } }) => m.workspace.slug === workspaceSlug)
+    : session.user.memberships[0];
+  if (!membership) return null; // not a member of that workspace: isolated
+  return {
+    userId: session.user.id, email: session.user.email, name: session.user.name,
+    workspaceId: membership.workspaceId, workspaceSlug: membership.workspace.slug,
+    workspaceName: membership.workspace.name, role: membership.role as Role,
+  };
+}
+
+export const requireRole = (user: SessionUser | null, min: Role) =>
+  user && roleAtLeast(user.role, min) ? user : null;
+
+/**
+ * Persist a Messenger conversation turn when DB is present.
+ * Channel lookup by Page id; first turn for the env-configured Page creates
+ * the workspace/channel (token stored encrypted if key set, else tokenRef).
+ * Messages/orders/ledger are written workspace-scoped; provider ids dedupe.
+ */
+export async function persistMessengerTurn(input: {
+  pageId: string; psid: string; customerText?: string; providerMessageId?: string;
+  replyText?: string; replyCredit?: number; mode?: "ai" | "human"; handoverReason?: string;
+  order?: { productName: string; qty: number; subtotal: number; delivery: number; discount: number; total: number; name: string; phone: string; address: string; zone: string };
+  pageAccessToken?: string;
+}): Promise<{ persisted: boolean; workspaceId?: string; conversationId?: string }> {
+  const db = prisma();
+  if (!db || !input.pageId || !input.psid) return { persisted: false };
+  let channel = await db.channel.findFirst({ where: { type: "MESSENGER", externalId: input.pageId } });
+  if (!channel) {
+    const slug = process.env.CBOT_WORKSPACE_SLUG?.trim() || "cbot-shop";
+    const workspace = await db.workspace.upsert({
+      where: { slug }, update: {}, create: { slug, name: process.env.CBOT_WORKSPACE_NAME?.trim() || "cbot shop" },
+    });
+    await db.creditAccount.upsert({
+      where: { workspaceId: workspace.id }, update: {},
+      create: { workspaceId: workspace.id, balance: 50, trialEndsAt: new Date(Date.now() + 7 * 86400_000) },
+    });
+    channel = await db.channel.create({
+      data: {
+        workspaceId: workspace.id, type: "MESSENGER", externalId: input.pageId, aiEnabled: true,
+        tokenEncrypted: input.pageAccessToken ? encryptSecret(input.pageAccessToken) : null,
+        tokenRef: input.pageAccessToken && !encryptSecret(input.pageAccessToken) ? "env:PAGE_ACCESS_TOKEN" : null,
+      },
+    });
+  }
+  const workspaceId = channel.workspaceId;
+  const customer = await db.customer.upsert({
+    where: { workspaceId_externalId: { workspaceId, externalId: input.psid } },
+    update: {}, create: { workspaceId, externalId: input.psid, name: `Messenger customer ${input.psid.slice(-4)}` },
+  });
+  const now = new Date();
+  const conversation = await db.conversation.upsert({
+    where: { channelId_customerId: { channelId: channel.id, customerId: customer.id } },
+    update: {
+      lastCustomerAt: input.customerText ? now : undefined,
+      windowExpiresAt: input.customerText ? new Date(now.getTime() + 24 * 3600_000) : undefined,
+      mode: input.mode === "human" ? "HUMAN" : input.mode === "ai" ? "AI" : undefined,
+      handoverReason: input.handoverReason ?? undefined,
+    },
+    create: {
+      workspaceId, channelId: channel.id, customerId: customer.id,
+      lastCustomerAt: now, windowExpiresAt: new Date(now.getTime() + 24 * 3600_000),
+    },
+  });
+  if (input.customerText) {
+    await db.message.upsert({
+      where: { providerMessageId: input.providerMessageId ?? `local-${conversation.id}-${now.getTime()}` },
+      update: {},
+      create: {
+        conversationId: conversation.id, direction: "inbound", sender: "customer",
+        body: input.customerText, providerMessageId: input.providerMessageId ?? null,
+      },
+    }).catch(() => null); // duplicate provider id: already persisted
+  }
+  if (input.replyText) {
+    await db.message.create({
+      data: {
+        conversationId: conversation.id, direction: "outbound", sender: "cbot",
+        body: input.replyText, creditCharged: input.replyCredit ?? 0,
+      },
+    });
+    if ((input.replyCredit ?? 0) > 0) {
+      const account = await db.creditAccount.upsert({
+        where: { workspaceId }, update: { balance: { decrement: input.replyCredit } },
+        create: { workspaceId, balance: 50 - (input.replyCredit ?? 0) },
+      });
+      await db.creditLedger.create({
+        data: {
+          accountId: account.id, type: "REPLY", credits: -(input.replyCredit ?? 0),
+          balanceAfter: account.balance, refId: conversation.id, note: "Messenger AI reply",
+        },
+      });
+    }
+  }
+  if (input.order) {
+    await db.order.create({
+      data: {
+        workspaceId, customerId: customer.id, conversationId: conversation.id, status: "DRAFT",
+        items: [{ name: input.order.productName, qty: input.order.qty }],
+        subtotalBdt: input.order.subtotal, deliveryBdt: input.order.delivery,
+        discountBdt: input.order.discount, totalBdt: input.order.total,
+        name: input.order.name, phone: input.order.phone, address: input.order.address, zone: input.order.zone,
+      },
+    });
+  }
+  return { persisted: true, workspaceId, conversationId: conversation.id };
+}
+
+/** Engine-state snapshot counts for health/debug (workspace-scoped). */
+export async function workspaceCounts(workspaceId: string) {
+  const db = prisma();
+  if (!db) return null;
+  const [conversations, orders, products, account] = await Promise.all([
+    db.conversation.count({ where: { workspaceId } }),
+    db.order.count({ where: { workspaceId } }),
+    db.product.count({ where: { workspaceId } }),
+    db.creditAccount.findUnique({ where: { workspaceId } }),
+  ]);
+  return { conversations, orders, products, credits: account?.balance ?? 0 };
+}
+
+export type { EngineState };

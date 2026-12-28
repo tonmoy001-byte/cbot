@@ -6,6 +6,7 @@ import {
 import { flushBatch } from "@/lib/conversation";
 import { seedBrain } from "@/lib/catalog";
 import { HttpMediaAdapters, getMediaConfig } from "@/lib/media";
+import { persistMessengerTurn } from "@/lib/repo";
 
 export const dynamic = "force-dynamic";
 
@@ -55,6 +56,14 @@ export async function POST(req: Request) {
         serverStore.engine = flushBatch(serverStore.engine, seedBrain, convId);
         const convAfter = serverStore.engine.conversations.find((c) => c.id === convId);
         const reply = convAfter?.messages.slice(before).find((m) => m.from === "cbot");
+        // Phase 9: persist conversation/messages/ledger when DB present.
+        await persistMessengerTurn({
+          pageId: ev.pageId ?? config.pageId ?? "", psid,
+          customerText: ev.text, providerMessageId: ev.providerMessageId,
+          replyText: reply?.text, replyCredit: reply?.meta?.includes("credit 1") ? 1 : 0,
+          mode: convAfter?.mode, handoverReason: convAfter?.handoverReason,
+          pageAccessToken: config.pageAccessToken,
+        }).catch((e) => console.info(JSON.stringify({ event: "meta_persist_failed", detail: String(e).slice(0, 160) })));
         if (reply && psid) {
           const lastCustomerAt = Math.max(...(convAfter?.messages.filter((m) => m.from === "customer").map((m) => m.at) ?? [Date.now()]));
           const send = await adapter.sendText(psid, reply.text, lastCustomerAt);

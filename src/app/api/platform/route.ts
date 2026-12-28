@@ -4,10 +4,20 @@ import {
   inventorySummary, onDutyAgents, publicKey, revokeApiKey, startCall, toggleOnDuty, verifyAuditChain,
 } from "@/lib/platform";
 import { platformStore } from "@/lib/platform-server";
+import { databaseConfigured } from "@/lib/db";
+import { sessionUser, requireRole } from "@/lib/repo";
+import { sessionTokenFromCookie } from "@/lib/auth";
 export const dynamic = "force-dynamic";
-// Demo platform admin API. MUST be replaced by real auth before production:
-// anyone who can reach a deployed demo can create test keys / toggle demo state.
-export function GET() {
+// Phase 9: real auth guard. With a database connected, platform admin
+// requires a session with ADMIN+ in its workspace. Demo mode (no DB)
+// stays open but labelled demo and only touches in-memory demo state.
+async function guard(req: Request) {
+  if (!databaseConfigured()) return null;
+  const user = requireRole(await sessionUser(sessionTokenFromCookie(req.headers.get("cookie"))), "ADMIN");
+  return user ? null : NextResponse.json({ error: "unauthorized", detail: "Login with ADMIN role required." }, { status: 401 });
+}
+export async function GET(req: Request) {
+  const denied = await guard(req); if (denied) return denied;
   const s = platformStore();
   return NextResponse.json({
     demo: true,
@@ -23,6 +33,7 @@ export function GET() {
   });
 }
 export async function POST(req: Request) {
+  const denied = await guard(req); if (denied) return denied;
   const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
   const s = platformStore();
   const action = String(body.action ?? "");
