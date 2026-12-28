@@ -157,7 +157,7 @@ export class MetaChannelAdapter implements ChannelAdapter {
         body: JSON.stringify(body),
       });
       const data = obj(await res.json().catch(() => ({})));
-      if (!res.ok) return { ok: false, error: "graph_error", detail: `Graph HTTP ${res.status}` };
+      if (!res.ok) { const e = obj(data.error); return { ok: false, error: "graph_error", detail: `Graph HTTP ${res.status} code=${String(e.code ?? "?")} subcode=${String(e.error_subcode ?? "?")} ${String(e.message ?? "").slice(0, 160)}` }; }
       return { ok: true, providerMessageId: str(data.message_id) ?? str(data.id) };
     } catch {
       return { ok: false, error: "graph_error", detail: "Graph request failed" };

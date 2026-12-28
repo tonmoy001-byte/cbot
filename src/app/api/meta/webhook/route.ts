@@ -1,4 +1,4 @@
-import { NextResponse } from "next/server";
+import { NextResponse, after } from "next/server";
 import {
   MetaChannelAdapter, getMetaConfig, handleMetaEvent, parseWebhook,
   serverStore, verifySignature, verifyWebhookChallenge,
@@ -42,24 +42,27 @@ export async function POST(req: Request) {
     const r = await handleMetaEvent(ev, { engine: serverStore.engine, adapter, dedupe: serverStore.dedupe, media: { adapters: new HttpMediaAdapters(mediaConfig), pricing: mediaConfig } });
     serverStore.engine = r.engine;
     actions.push(r.action);
+    console.info(JSON.stringify({ event: "meta_webhook", kind: ev.kind, action: r.action, pageId: ev.pageId ?? null }));
     if (r.action === "batched_15s" && r.conversationId) {
       const convId = r.conversationId, psid = ev.senderId ?? "";
-      const old = serverStore.timers.get(convId);
-      if (old) clearTimeout(old);
-      const timer = setTimeout(async () => {
-        serverStore.timers.delete(convId);
+      const waitMs = Math.min(15_000, Math.max(0, Number(process.env.META_BATCH_WAIT_MS ?? 3000) || 0));
+      // after() keeps the serverless function alive past the response;
+      // a bare setTimeout+unref is frozen/killed on Vercel (no-reply bug).
+      after(async () => {
+        if (waitMs) await new Promise((resolve) => setTimeout(resolve, waitMs));
         const conv = serverStore.engine.conversations.find((c) => c.id === convId);
         const before = conv?.messages.length ?? 0;
         serverStore.engine = flushBatch(serverStore.engine, seedBrain, convId);
-        const after = serverStore.engine.conversations.find((c) => c.id === convId);
-        const reply = after?.messages.slice(before).find((m) => m.from === "cbot");
+        const convAfter = serverStore.engine.conversations.find((c) => c.id === convId);
+        const reply = convAfter?.messages.slice(before).find((m) => m.from === "cbot");
         if (reply && psid) {
-          const lastCustomerAt = Math.max(...(after?.messages.filter((m) => m.from === "customer").map((m) => m.at) ?? [Date.now()]));
-          await adapter.sendText(psid, reply.text, lastCustomerAt); // not_configured without token; no fake success recorded
+          const lastCustomerAt = Math.max(...(convAfter?.messages.filter((m) => m.from === "customer").map((m) => m.at) ?? [Date.now()]));
+          const send = await adapter.sendText(psid, reply.text, lastCustomerAt);
+          console.info(JSON.stringify({ event: "meta_reply_send", ok: send.ok, error: send.error ?? null, detail: send.detail ?? null }));
+        } else {
+          console.info(JSON.stringify({ event: "meta_reply_none", conversationId: convId }));
         }
-      }, 15_000);
-      timer.unref?.();
-      serverStore.timers.set(convId, timer);
+      });
     }
   }
   return NextResponse.json({ received: true, actions });
