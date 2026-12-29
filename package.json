@@ -24,13 +24,13 @@
   "name": "cbot",
   "private": true,
   "scripts": {
-    "build": "next build",
+    "build": "prisma generate && node scripts/migrate-if-configured.mjs && next build",
     "dev": "next dev",
     "lint": "eslint .",
     "start": "next start",
     "test": "tsx --test tests/*.test.ts",
     "typecheck": "tsc --noEmit",
-    "postinstall": "prisma generate || echo \"prisma generate skipped (no DATABASE_URL/engine) - demo mode\"",
+    "postinstall": "prisma generate",
     "db:migrate": "prisma migrate deploy",
     "db:generate": "prisma generate"
   },

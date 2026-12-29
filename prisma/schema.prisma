@@ -1,6 +1,6 @@
 // cbot PostgreSQL schema — Phase 9 database + real auth. Apply only after
 // owner sets DATABASE_URL/DIRECT_URL in secure env (docs/database-setup.md).
-generator client { provider = "prisma-client-js" }
+generator client { provider = "prisma-client-js" binaryTargets = ["native", "rhel-openssl-3.0.x"] }
 datasource db { provider = "postgresql" url = env("DATABASE_URL") directUrl = env("DIRECT_URL") }
 
 enum Role { OWNER ADMIN AGENT VIEWER }
