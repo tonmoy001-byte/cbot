@@ -77,8 +77,9 @@ export default async function Page({ searchParams }: { searchParams: Promise<{ c
           <li className="rounded-xl bg-paper px-3 py-2"><code className="font-semibold">pages_show_list</code> — list Pages you manage so you can pick one.</li>
           <li className="rounded-xl bg-paper px-3 py-2"><code className="font-semibold">pages_messaging</code> — receive and reply to Messenger customers.</li>
           <li className="rounded-xl bg-paper px-3 py-2"><code className="font-semibold">pages_manage_metadata</code> — subscribe the Page to cbot webhooks.</li>
+          <li className="rounded-xl bg-paper px-3 py-2"><code className="font-semibold">business_management</code> — find Pages held in a business portfolio (they never appear in the personal Page list).</li>
         </ul>
-        <p className="mt-3 text-sm text-muted">No business portfolio, Instagram, posting, or ads access. Disconnect any time below; the stored Page token is wiped.</p>
+        <p className="mt-3 text-sm text-muted">No Instagram, posting, or ads access. Disconnect any time below; the stored Page token is wiped.</p>
       </article>
     </section>
 

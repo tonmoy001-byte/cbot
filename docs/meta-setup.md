@@ -33,6 +33,9 @@ Request in App Review, with screencast of the real flow:
 - `pages_show_list` — list Pages the owner manages (connect picker)
 - `pages_messaging` — send/receive Messenger replies
 - `pages_manage_metadata` — webhook subscription management
+- `business_management` — portfolio owned/client Pages + Page tokens
+  (portfolio Pages never appear in `/me/accounts`); must also be in the
+  Facebook Login for Business Configuration (config_id replaces scope)
 - NOT `pages_read_engagement`/`pages_manage_engagement`: rejected as
   Invalid Scopes for this app/use case (2026-12-29); do not submit them
   until Meta supports engagement access here.

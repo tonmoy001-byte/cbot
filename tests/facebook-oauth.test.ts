@@ -41,16 +41,16 @@ test("existing Vercel env works: strong non-base64 key, FB aliases, schemeless s
   assert.deepEqual(oauthConfigMissing({}), ["META_APP_ID", "META_APP_SECRET", "CHANNEL_ENCRYPTION_KEY"]);
 });
 
-test("dialog requests minimum scopes only, no business/instagram", () => {
+test("dialog requests minimum scopes incl business_management, no instagram", () => {
   const u = new URL(dialogUrl(cfg, "state123"));
   assert.equal(u.searchParams.get("state"), "state123");
   assert.equal(u.searchParams.get("redirect_uri"), cfg.redirectUri);
   const scope = u.searchParams.get("scope")!;
   // Exact list: engagement scopes were rejected live as Invalid Scopes.
   assert.deepEqual(scope.split(","),
-    ["pages_show_list", "pages_messaging", "pages_manage_metadata"]);
+    ["pages_show_list", "pages_messaging", "pages_manage_metadata", "business_management"]);
   assert.deepEqual([...OAUTH_SCOPES], scope.split(","));
-  assert.ok(!/business|instagram|publish|ads|email|engagement/.test(scope));
+  assert.ok(!/instagram|publish|ads|email|engagement/.test(scope));
 });
 
 test("state is hashed, expiring, single-use, tenant-bound", () => {
@@ -212,7 +212,10 @@ test("debug_token soft failures fall back to Page probe; diagnostics safe", asyn
 
 test("config_id dialog param only when META_LOGIN_CONFIG_ID set + numeric", () => {
   const withCfg = oauthConfig({ ...env, META_LOGIN_CONFIG_ID: "987654321" })!;
-  assert.equal(new URL(dialogUrl(withCfg, "s")).searchParams.get("config_id"), "987654321");
+  const cfgUrl = new URL(dialogUrl(withCfg, "s"));
+  assert.equal(cfgUrl.searchParams.get("config_id"), "987654321");
+  // config_id replaces scope: configuration defines permissions.
+  assert.equal(cfgUrl.searchParams.get("scope"), null);
   assert.equal(new URL(dialogUrl(cfg, "s")).searchParams.get("config_id"), null);
   const bad = oauthConfig({ ...env, META_LOGIN_CONFIG_ID: "not-a-config" })!;
   assert.equal(new URL(dialogUrl(bad, "s")).searchParams.get("config_id"), null);
@@ -257,11 +260,9 @@ test("accounts empty: granular rejected/wrong app, business pages fallback", asy
     }
     if (url.includes("me/accounts")) return { ok: true, status: 200, body: { data: [] } };
     if (url.includes("me/businesses"))
-      return { ok: true, status: 200, body: { data: [{ id: "555" }] } };
-    if (url.includes("555/owned_pages"))
-      return { ok: true, status: 200, body: { data: [{ id: "2", name: "Portfolio Page", access_token: "t2" }] } };
-    if (url.includes("555/client_pages"))
-      return { ok: false, status: 403, body: { error: { code: 200 } } };
+      return { ok: true, status: 200, body: { data: [{ id: "555",
+        owned_pages: { data: [{ id: "2", name: "Portfolio Page", access_token: "t2" }] },
+        client_pages: { data: [] } }] } };
     return { ok: false, status: 400, body: { error: { code: 100 } } };
   }));
   assert.deepEqual(r.ok && r.data.pages, [{ id: "2", name: "Portfolio Page", accessToken: "t2" }]);
@@ -276,4 +277,31 @@ test("accounts empty: granular rejected/wrong app, business pages fallback", asy
         : { ok: true, status: 200, body: { data: [] } }));
   assert.deepEqual(none.ok && none.data.pages, []);
   assert.ok(none.ok && none.data.diagnostics.rejected["granular_no_targets"] >= 1);
+});
+
+test("business lookup fails -> granular business ids -> owned_pages; granular node graph code", async () => {
+  const r = await listManageablePages(cfg, "user-token", fakeFetch((url) => {
+    if (url.includes("debug_token"))
+      return new URL(url).searchParams.get("input_token") === "t7"
+        ? { ok: true, status: 200, body: { data: { app_id: "123", type: "PAGE",
+            profile_id: "7", is_valid: true, scopes: ["pages_messaging"] } } }
+        : { ok: true, status: 200, body: { data: { app_id: "123", type: "USER", is_valid: true,
+            granular_scopes: [
+              { scope: "pages_messaging", target_ids: ["7"] },
+              { scope: "business_management", target_ids: ["555"] }] } } };
+    if (url.includes("me/accounts")) return { ok: true, status: 200, body: { data: [] } };
+    if (url.includes("me/businesses"))
+      return { ok: false, status: 400, body: { error: { code: 100 } } };
+    if (url.includes("555/owned_pages"))
+      return { ok: true, status: 200, body: { data: [{ id: "7", name: "Sanitary", access_token: "t7" }] } };
+    if (url.includes("555/client_pages"))
+      return { ok: true, status: 200, body: { data: [] } };
+    if (url.includes("/7?") || url.includes("v") && url.includes("7"))
+      return { ok: false, status: 400, body: { error: { code: 100 } } };
+    return { ok: false, status: 400, body: { error: { code: 100 } } };
+  }));
+  assert.deepEqual(r.ok && r.data.pages, [{ id: "7", name: "Sanitary", accessToken: "t7" }]);
+  assert.ok(r.ok && r.data.diagnostics.rejected["business_lookup_graph_400_code_100"] === 1);
+  assert.ok(r.ok && Object.keys(r.data.diagnostics.rejected)
+    .some((k) => k.startsWith("granular_page_token_missing_graph_")));
 });

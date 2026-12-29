@@ -24,6 +24,12 @@ export const OAUTH_SCOPES = [
   "pages_show_list",        // list Pages the owner manages (picker)
   "pages_messaging",        // receive/send Messenger replies
   "pages_manage_metadata",  // subscribe Page to webhook fields
+  // Portfolio-owned/client Pages never appear in /me/accounts (live
+  // 2026-12-29: accounts_empty + business_lookup_graph_400_code_100).
+  // Meta: business_management is the permission for me/businesses ->
+  // owned_pages/client_pages, which return each Page's access_token.
+  // Docs: developers.facebook.com/docs/facebook-login/facebook-login-for-business/
+  "business_management",
 ] as const;
 // NOT requested: pages_read_engagement / pages_manage_engagement. Live
 // Facebook Login rejected them as "Invalid Scopes" for this app/use case
@@ -109,9 +115,12 @@ export function dialogUrl(cfg: OAuthConfig, state: string): string {
   u.searchParams.set("client_id", cfg.appId);
   u.searchParams.set("redirect_uri", cfg.redirectUri);
   u.searchParams.set("state", state);
-  u.searchParams.set("scope", OAUTH_SCOPES.join(","));
   u.searchParams.set("response_type", "code");
+  // Login for Business: config_id REPLACES scope (configuration defines
+  // assets+permissions). Sending both can grant a scope-only token whose
+  // Pages /me/accounts never lists. Config must contain OAUTH_SCOPES.
   if (cfg.loginConfigId) u.searchParams.set("config_id", cfg.loginConfigId);
+  else u.searchParams.set("scope", OAUTH_SCOPES.join(","));
   return u.toString();
 }
 
@@ -282,7 +291,7 @@ async function granularPages(cfg: OAuthConfig, userToken: string, fetchFn: Fetch
   }
   const granular = Array.isArray(d.granular_scopes) ? d.granular_scopes.map(obj) : [];
   const ids = [...new Set(granular
-    .filter((g) => g.scope === "pages_messaging" && Array.isArray(g.target_ids))
+    .filter((g) => ["pages_messaging", "pages_show_list", "pages_manage_metadata"].includes(String(g.scope)) && Array.isArray(g.target_ids))
     .flatMap((g) => (g.target_ids as unknown[]).map(String))
     .filter((id) => /^\d+$/.test(id)))].slice(0, 100);
   if (!ids.length) { bump(diag, "granular_no_targets"); return []; }
@@ -294,8 +303,9 @@ async function granularPages(cfg: OAuthConfig, userToken: string, fetchFn: Fetch
     }, fetchFn);
     const token = node.ok && typeof node.data.access_token === "string"
       ? node.data.access_token.trim() : "";
-    if (!node.ok || String(node.data.id ?? "") !== id || !token) {
-      bump(diag, "granular_page_token_missing"); continue;
+    if (!node.ok) { bump(diag, `granular_page_token_missing_${node.error}`); continue; }
+    if (String(node.data.id ?? "") !== id || !token) {
+      bump(diag, "granular_page_node_no_token"); continue;
     }
     pages.push({ id, name: typeof node.data.name === "string" && node.data.name ? node.data.name : id,
       accessToken: token });
@@ -307,35 +317,57 @@ async function granularPages(cfg: OAuthConfig, userToken: string, fetchFn: Fetch
 /**
  * Business-portfolio fallback: Pages reached only through a Business
  * Portfolio assignment also miss /me/accounts. Try me/businesses ->
- * owned_pages/client_pages with the consented token. This needs no extra
- * scope request here; if Meta refuses (business_management not granted)
- * the diagnostic records it and connect still fails closed honestly.
+ * owned_pages/client_pages with the consented token. Requires the
+ * business_management permission (in OAUTH_SCOPES + Meta Configuration);
+ * without it Meta refuses (live graph_400_code_100) and connect fails
+ * closed honestly with the reason code.
  */
 async function businessPages(cfg: OAuthConfig, userToken: string, fetchFn: FetchFn,
   diag: PageListDiagnostics): Promise<PendingPage[]> {
-  const biz = await graph<{ data?: unknown[] }>(cfg, "me/businesses", {
-    fields: "id", limit: "25", access_token: userToken,
-    appsecret_proof: appsecretProof(userToken, cfg.appSecret),
-  }, fetchFn);
-  if (!biz.ok) { bump(diag, `business_lookup_${biz.error}`); return []; }
   const pages: PendingPage[] = [];
-  for (const raw of (biz.data.data ?? []).slice(0, 25)) {
-    const bizId = String(obj(raw).id ?? "");
-    if (!/^\d+$/.test(bizId)) continue;
-    for (const edge of ["owned_pages", "client_pages"]) {
-      const r = await graph<{ data?: unknown[] }>(cfg, `${bizId}/${edge}`, {
-        fields: "id,name,access_token", limit: "100", access_token: userToken,
-        appsecret_proof: appsecretProof(userToken, cfg.appSecret),
+  const add = (item: unknown) => {
+    const p = obj(item);
+    const id = typeof p.id === "string" ? p.id : typeof p.id === "number" ? String(p.id) : "";
+    const token = typeof p.access_token === "string" ? p.access_token.trim() : "";
+    if (id && token && !pages.some((x) => x.id === id))
+      pages.push({ id, name: typeof p.name === "string" && p.name ? p.name : id, accessToken: token });
+  };
+  const proof = { access_token: userToken, appsecret_proof: appsecretProof(userToken, cfg.appSecret) };
+  // Nested fields: one call returns portfolio Pages + their Page tokens
+  // (needs business_management; without it Meta returns graph code 100).
+  const nested = await graph<{ data?: unknown[] }>(cfg, "me/businesses", {
+    fields: "owned_pages{id,name,access_token},client_pages{id,name,access_token}",
+    limit: "25", ...proof,
+  }, fetchFn);
+  if (!nested.ok) bump(diag, `business_lookup_${nested.error}`);
+  else for (const raw of nested.data.data ?? []) {
+    const b = obj(raw);
+    for (const edge of ["owned_pages", "client_pages"])
+      for (const item of (obj(b[edge]).data as unknown[] | undefined) ?? []) add(item);
+  }
+  if (!pages.length) {
+    // Edge walk: business ids from me/businesses, or granular
+    // business_management target_ids when the list call itself failed.
+    let bizIds: string[] = [];
+    if (nested.ok) bizIds = (nested.data.data ?? []).map((r) => String(obj(r).id ?? ""));
+    if (!bizIds.length) {
+      const dbg = await graph<{ data?: Record<string, unknown> }>(cfg, "debug_token", {
+        input_token: userToken, access_token: `${cfg.appId}|${cfg.appSecret}`,
       }, fetchFn);
-      if (!r.ok) { bump(diag, `business_${edge}_${r.error}`); continue; }
-      for (const item of r.data.data ?? []) {
-        const p = obj(item);
-        const id = typeof p.id === "string" ? p.id : typeof p.id === "number" ? String(p.id) : "";
-        const token = typeof p.access_token === "string" ? p.access_token.trim() : "";
-        if (id && token && !pages.some((x) => x.id === id))
-          pages.push({ id, name: typeof p.name === "string" && p.name ? p.name : id, accessToken: token });
-      }
+      const d = dbg.ok ? obj(dbg.data.data) : {};
+      if (d.is_valid === true && String(d.app_id ?? "").trim() === cfg.appId)
+        bizIds = (Array.isArray(d.granular_scopes) ? d.granular_scopes.map(obj) : [])
+          .filter((g) => g.scope === "business_management" && Array.isArray(g.target_ids))
+          .flatMap((g) => (g.target_ids as unknown[]).map(String));
     }
+    for (const bizId of [...new Set(bizIds)].filter((id) => /^\d+$/.test(id)).slice(0, 25))
+      for (const edge of ["owned_pages", "client_pages"]) {
+        const r = await graph<{ data?: unknown[] }>(cfg, `${bizId}/${edge}`, {
+          fields: "id,name,access_token", limit: "100", ...proof,
+        }, fetchFn);
+        if (!r.ok) { bump(diag, `business_${edge}_${r.error}`); continue; }
+        for (const item of r.data.data ?? []) add(item);
+      }
   }
   if (pages.length) bump(diag, "business_pages_found");
   return pages;
@@ -365,6 +397,8 @@ export async function listManageablePages(cfg: OAuthConfig, userToken: string,
     if (!extra.length && fallbackToken && fallbackToken !== userToken)
       extra = await granularPages(cfg, fallbackToken, fetchFn, diag);
     if (!extra.length) extra = await businessPages(cfg, userToken, fetchFn, diag);
+    if (!extra.length && fallbackToken && fallbackToken !== userToken)
+      extra = await businessPages(cfg, fallbackToken, fetchFn, diag);
     listed = { ok: true, data: extra };
   }
   diag.candidates = listed.data.length;

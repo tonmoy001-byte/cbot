@@ -1,8 +1,8 @@
 # Facebook Page connect (OAuth) — owner setup
 
 Shop owners connect their own Page from Dashboard → Channels →
-**Connect Facebook Page**. Minimum permissions only (no business portfolio,
-Instagram, posting, or ads access like broad competitor integrations).
+**Connect Facebook Page**. Minimum permissions only (no Instagram, posting, or ads access like
+broad competitor integrations).
 
 ## How it works in code
 1. Owner/admin clicks Connect → `/api/meta/oauth/start` creates a random,
@@ -14,9 +14,14 @@ Instagram, posting, or ads access like broad competitor integrations).
    Asset-scoped grants (owner picks specific Pages in Facebook Login for
    Business) and Business-Portfolio-only access can leave `/me/accounts`
    empty even after consent (live 2026-12-29); the callback then falls
-   back to `debug_token` `granular_scopes` `pages_messaging`
-   `target_ids` -> Page node `access_token`, then
-   `me/businesses` -> `owned_pages`/`client_pages`. Every candidate
+   back to `debug_token` `granular_scopes` Page-scope `target_ids`
+   -> Page node `access_token` (long + short token, graph-code
+   diagnostics), then `me/businesses?fields=owned_pages{id,name,
+   access_token},client_pages{...}` and the `/{business-id}/owned_pages`
+   + `client_pages` edges (business ids from `me/businesses` or granular
+   `business_management` target_ids). Portfolio Pages require the
+   `business_management` permission — without it Meta returns
+   `graph_400_code_100` (live 2026-12-29). Every candidate
    still passes the same Page-token verification + webhook subscribe.
    Facebook Login for Business may return `MESSAGING` task or omit
    `tasks`, so a Page is accepted when it has a Page token that
@@ -39,6 +44,10 @@ Instagram, posting, or ads access like broad competitor integrations).
 - `pages_show_list` — list Pages the owner manages for the picker.
 - `pages_messaging` — receive/send Messenger customer replies.
 - `pages_manage_metadata` — subscribe Page to webhook fields.
+- `business_management` — list business portfolios and their
+  owned/client Pages + Page tokens (`me/businesses`,
+  `/{business-id}/owned_pages|client_pages`). Required because
+  portfolio-held Pages never appear in `/me/accounts`.
 - NOT requested: `pages_read_engagement` / `pages_manage_engagement`.
   Live Facebook Login rejected them as **Invalid Scopes** for this
   app/use case (2026-12-29), blocking the whole connect flow. Comment
@@ -48,8 +57,21 @@ Instagram, posting, or ads access like broad competitor integrations).
   Only then re-add the scopes, the `feed` webhook field, and App Review
   entries for them.
 
-Not requested: `business_management`, Instagram scopes, content publishing,
-ads, email. Add a scope only when a shipped feature truly needs it.
+Not requested: Instagram scopes, content publishing, ads, email.
+Add a scope only when a shipped feature truly needs it.
+
+Official Meta docs (read before changing this flow):
+- Facebook Login for Business (configurations define token type,
+  assets, permissions; `config_id` replaces `scope` in the dialog):
+  https://developers.facebook.com/docs/facebook-login/facebook-login-for-business/
+- Manually build a login flow (dialog params, code exchange):
+  https://developers.facebook.com/docs/facebook-login/guides/advanced/manual-flow/
+- Pages / Page access tokens (`/me/accounts` with `pages_show_list`):
+  https://developers.facebook.com/documentation/pages-api/
+- Business Management API (`business_management`, owned/client Pages):
+  https://developers.facebook.com/documentation/business-management-api/
+Note: developers.facebook.com returned 403 to automated text fetch on
+2026-12-29; URLs above are Meta's canonical doc paths, verify in browser.
 
 ## Meta app settings the owner must set (user-only)
 App: **cbot** (ID in `META_APP_ID`). In developers.facebook.com:
@@ -62,8 +84,15 @@ App: **cbot** (ID in `META_APP_ID`). In developers.facebook.com:
    - Access token type: **User access token** (not system user).
    - Assets: **Facebook Pages** (allow selecting specific Pages).
    - Permissions: exactly `pages_show_list`, `pages_messaging`,
-     `pages_manage_metadata`. Do not add engagement/business/Instagram
-     permissions (engagement scopes were rejected live as Invalid).
+     `pages_manage_metadata`, `business_management`. **Update the
+     existing Configuration to add `business_management`** (edit it, or
+     create a new one and update `META_LOGIN_CONFIG_ID`). Do not add
+     engagement/Instagram permissions (engagement scopes were rejected
+     live as Invalid). The dialog sends `config_id` INSTEAD of `scope`,
+     so a permission missing from the Configuration is never granted.
+   - Also confirm `business_management` is added to the app use case
+     (Use cases → Manage everything on your Page → Customize → Add),
+     otherwise Meta rejects it as an Invalid Scope.
    - Save, copy the numeric **Configuration ID**, set it in Vercel
      Production env as `META_LOGIN_CONFIG_ID` (not a secret, but env
      only — never hardcode), redeploy. The OAuth dialog then sends
@@ -100,7 +129,7 @@ App: **cbot** (ID in `META_APP_ID`). In developers.facebook.com:
 - **Now (app Unpublished/In development):** only app admins/developers/
   testers can complete Facebook Login and message the Page through the app.
   Add pilot shop owners under App roles → Testers (they must accept).
-- **Public shop owners:** submit App Review for the three scopes above (`pages_show_list`, `pages_messaging`, `pages_manage_metadata` — updated list, no engagement scopes) with a
+- **Public shop owners:** submit App Review for the four scopes above (`pages_show_list`, `pages_messaging`, `pages_manage_metadata`, `business_management` — updated list, no engagement scopes) with a
   screencast of the real flow (register → Channels → Connect → pick Page →
   customer messages Page → AI reply → order in dashboard), test-user
   credentials for reviewers, and clear use-case text per scope. After
