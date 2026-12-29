@@ -60,7 +60,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<{ c
         <h2 className="mt-2 text-2xl font-black">{connected.length ? `${connected.length} Page${connected.length > 1 ? "s" : ""} connected` : "Connect your Facebook Page"}</h2>
         <p className="mt-2 text-sm leading-6 text-muted">
           Log in with Facebook, choose your Page, and cbot answers Messenger customers from your catalog.
-          We ask only for Page messaging and comment permissions, not business or Instagram access.
+          We ask only for Page messaging permissions, not business, Instagram, or comment access.
         </p>
         {canConnect
           ? configured
@@ -76,7 +76,6 @@ export default async function Page({ searchParams }: { searchParams: Promise<{ c
           <li className="rounded-xl bg-paper px-3 py-2"><code className="font-semibold">pages_show_list</code> — list Pages you manage so you can pick one.</li>
           <li className="rounded-xl bg-paper px-3 py-2"><code className="font-semibold">pages_messaging</code> — receive and reply to Messenger customers.</li>
           <li className="rounded-xl bg-paper px-3 py-2"><code className="font-semibold">pages_manage_metadata</code> — subscribe the Page to cbot webhooks.</li>
-          <li className="rounded-xl bg-paper px-3 py-2"><code className="font-semibold">pages_read_engagement</code> + <code className="font-semibold">pages_manage_engagement</code> — read and reply to Page comments.</li>
         </ul>
         <p className="mt-3 text-sm text-muted">No business portfolio, Instagram, posting, or ads access. Disconnect any time below; the stored Page token is wiped.</p>
       </article>
@@ -119,7 +118,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<{ c
 
     <section id="comments" className="mt-4 rounded-3xl border border-line bg-card p-6">
       <h2 className="text-xl font-bold">Facebook comments automation</h2>
-      <p className="mt-2 text-sm leading-6 text-muted">Runs only for a connected Page. Keyword comments ({defaultCommentRules.keywordPrivate.join(", ")}) get a private reply, spam words get hidden, others get a public auto-reply with AI disclosure.</p>
+      <p className="mt-2 text-sm leading-6 text-muted">Paused for Facebook-connected Pages: Meta rejected the comment (engagement) permissions as invalid for this app, so cbot does not request them and cannot read, hide, or reply to Page comments yet. Messenger automation is unaffected. Comment rules ({defaultCommentRules.keywordPrivate.join(", ")}) will only run after Meta supports and approves engagement access.</p>
     </section>
   </Shell>;
 }

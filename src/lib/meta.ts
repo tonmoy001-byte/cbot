@@ -287,6 +287,11 @@ export async function handleMetaEvent(ev: MetaEvent, deps: HandlerDeps): Promise
       : decision === "block" ? await (ev.senderId ? deps.adapter.blockCommenter?.(ev.senderId) ?? gated : gated)
       : decision === "private-reply" ? await deps.adapter.privateReply(ev.commentId, rules.privateText)
       : await deps.adapter.replyToComment(ev.commentId, rules.autoReplyText);
+    // Honest degradation: without engagement scopes (not requested — Meta
+    // rejected them as invalid for this app) Graph comment actions fail.
+    // Never claim success or capture a lead from a reply that did not send.
+    if (!send.ok)
+      return { engine: deps.engine, action: `comment_${decision}_failed_${send.error ?? "graph_error"}`, send, channel };
     let lead: LeadRecord | undefined;
     if (leadIntent && decision === "private-reply" && channel.salesLeads) {
       lead = commentLeadRecord({ pageId: ev.pageId, postId: ev.postId, commentId: ev.commentId,
