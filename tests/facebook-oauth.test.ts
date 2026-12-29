@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import {
   OAUTH_SCOPES, decryptPendingPages, dialogUrl, encryptPendingPages, exchangeCode,
-  hashToken, listManageablePages, newState, oauthConfig, pageClaimDecision,
+  hashToken, listManageablePages, newState, oauthConfig, oauthConfigMissing, pageClaimDecision,
   publicPendingPages, routePage, subscribePage, validateState,
 } from "../src/lib/meta-oauth";
 import { encryptSecret } from "../src/lib/crypto";
@@ -18,6 +18,27 @@ test("oauth config fail-closed and exact redirect", () => {
   assert.equal(cfg.redirectUri, "https://cbot-ivory.vercel.app/api/meta/oauth/callback");
   assert.equal(oauthConfig({ ...env, META_OAUTH_REDIRECT_URI: "https://evil.example/cb" }), null);
   assert.equal(oauthConfig({ ...env, META_OAUTH_REDIRECT_URI: "http://cbot-ivory.vercel.app/api/meta/oauth/callback" }), null);
+});
+
+test("existing Vercel env works: strong non-base64 key, FB aliases, schemeless site", () => {
+  // Generated random-string key (not 32-byte base64) previously closed the gate.
+  const strong = { META_APP_ID: " 123 ", META_APP_SECRET: '"secret"',
+    CHANNEL_ENCRYPTION_KEY: "Generated-Random-Key-0123456789abcdef" };
+  assert.equal(oauthConfig(strong)?.appId, "123");
+  assert.deepEqual(oauthConfigMissing(strong), []);
+  const stored = encryptPendingPages([{ id: "1", name: "S", accessToken: "t" }], strong)!;
+  assert.equal(decryptPendingPages(stored, strong)?.[0].accessToken, "t");
+  // Short key still fail-closed, named in diagnostics.
+  assert.deepEqual(oauthConfigMissing({ ...strong, CHANNEL_ENCRYPTION_KEY: "short" }),
+    ["CHANNEL_ENCRYPTION_KEY"]);
+  // Earlier FB_* env names still accepted.
+  assert.equal(oauthConfig({ FB_APP_ID: "9", FB_APP_SECRET: "s", CHANNEL_ENCRYPTION_KEY: KEY })?.appId, "9");
+  // Schemeless / invalid NEXT_PUBLIC_SITE_URL no longer blocks connect.
+  assert.equal(oauthConfig({ ...env, NEXT_PUBLIC_SITE_URL: "cbot-ivory.vercel.app" })?.redirectUri,
+    "https://cbot-ivory.vercel.app/api/meta/oauth/callback");
+  assert.equal(oauthConfig({ ...env, NEXT_PUBLIC_SITE_URL: "not a url" })?.redirectUri,
+    "https://cbot-ivory.vercel.app/api/meta/oauth/callback");
+  assert.deepEqual(oauthConfigMissing({}), ["META_APP_ID", "META_APP_SECRET", "CHANNEL_ENCRYPTION_KEY"]);
 });
 
 test("dialog requests minimum scopes only, no business/instagram", () => {

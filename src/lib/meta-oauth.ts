@@ -32,22 +32,49 @@ export const STATE_TTL_MS = 10 * 60_000;
 export const SELECT_COOKIE = "cbot_fb_select";
 
 export type OAuthConfig = { appId: string; appSecret: string; redirectUri: string; graphVersion: string };
+export const DEFAULT_REDIRECT_URI = "https://cbot-ivory.vercel.app/api/meta/oauth/callback";
+const unquote = (v: string | undefined) => {
+  let s = v?.trim();
+  if (s && s.length >= 2 && ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'"))))
+    s = s.slice(1, -1).trim();
+  return s || undefined;
+};
+function redirectUri(env: Record<string, string | undefined>): string | null {
+  const explicit = unquote(env.META_OAUTH_REDIRECT_URI);
+  if (explicit) {
+    // Owner explicitly set it: strict exact-match validation, fail closed.
+    try {
+      const u = new URL(explicit);
+      if (u.protocol !== "https:" && u.hostname !== "localhost") return null;
+      if (u.pathname !== "/api/meta/oauth/callback") return null;
+      return explicit;
+    } catch { return null; }
+  }
+  const site = unquote(env.NEXT_PUBLIC_SITE_URL);
+  if (site) {
+    try {
+      const base = /^https?:\/\//i.test(site) ? site : `https://${site}`;
+      const u = new URL("/api/meta/oauth/callback", base);
+      if (u.protocol === "https:" || u.hostname === "localhost") return u.toString();
+    } catch { /* fall through to the known production default */ }
+  }
+  return DEFAULT_REDIRECT_URI;
+}
+/** Env NAMES blocking Facebook connect (never values), for health/UI. */
+export function oauthConfigMissing(env: Record<string, string | undefined> = process.env): string[] {
+  const meta = getMetaConfig(env), missing: string[] = [];
+  if (!meta.appId) missing.push("META_APP_ID");
+  if (!meta.appSecret) missing.push("META_APP_SECRET");
+  if (!encryptionConfigured(env)) missing.push("CHANNEL_ENCRYPTION_KEY");
+  if (!redirectUri(env)) missing.push("META_OAUTH_REDIRECT_URI");
+  return missing;
+}
 export function oauthConfig(env: Record<string, string | undefined> = process.env): OAuthConfig | null {
   const meta = getMetaConfig(env);
   if (!meta.appId || !meta.appSecret || !encryptionConfigured(env)) return null;
-  const explicit = env.META_OAUTH_REDIRECT_URI?.trim();
-  const site = env.NEXT_PUBLIC_SITE_URL?.trim();
-  let redirectUri = explicit || "";
-  if (!redirectUri && site) {
-    try { redirectUri = new URL("/api/meta/oauth/callback", site).toString(); } catch { return null; }
-  }
-  if (!redirectUri) redirectUri = "https://cbot-ivory.vercel.app/api/meta/oauth/callback";
-  try {
-    const u = new URL(redirectUri);
-    if (u.protocol !== "https:" && u.hostname !== "localhost") return null;
-    if (u.pathname !== "/api/meta/oauth/callback") return null;
-  } catch { return null; }
-  return { appId: meta.appId, appSecret: meta.appSecret, redirectUri, graphVersion: meta.graphVersion };
+  const uri = redirectUri(env);
+  if (!uri) return null;
+  return { appId: meta.appId, appSecret: meta.appSecret, redirectUri: uri, graphVersion: meta.graphVersion };
 }
 
 export const hashToken = (t: string) => createHash("sha256").update(t, "utf8").digest("hex");

@@ -2,7 +2,7 @@ import Shell from "@/components/Shell";
 import { cookies } from "next/headers";
 import { dashboardSummary, requireDashboardUser } from "@/lib/dashboard-data";
 import { defaultCommentRules } from "@/lib/meta";
-import { OAUTH_SCOPES, SELECT_COOKIE, decryptPendingPages, hashToken, oauthConfig, publicPendingPages } from "@/lib/meta-oauth";
+import { OAUTH_SCOPES, SELECT_COOKIE, decryptPendingPages, hashToken, oauthConfig, oauthConfigMissing, publicPendingPages } from "@/lib/meta-oauth";
 import { prisma } from "@/lib/db";
 import { roleAtLeast } from "@/lib/auth";
 
@@ -65,7 +65,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<{ c
         {canConnect
           ? configured
             ? <a href="/api/meta/oauth/start" className="mt-5 inline-flex min-h-11 items-center rounded-xl bg-moss px-5 py-2.5 text-sm font-bold text-white hover:bg-moss-deep">Connect Facebook Page</a>
-            : <p className="mt-5 text-sm font-semibold text-danger">Server not configured for Facebook connect yet. Owner: set Meta app env and encryption key (docs/facebook-connect.md).</p>
+            : <p className="mt-5 text-sm font-semibold text-danger">Server not configured for Facebook connect yet. Missing/invalid env: {oauthConfigMissing().join(", ") || "unknown"} (docs/facebook-connect.md).</p>
           : <p className="mt-5 text-sm text-muted">Ask a workspace owner/admin to connect the Page.</p>}
         <p className="mt-4 text-sm leading-6 text-muted">Until Meta App Review is approved, only app admins/testers can connect and message through the app. Public shop owners work after review and publish.</p>
       </article>

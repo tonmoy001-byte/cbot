@@ -18,18 +18,27 @@ export type MetaConfig = {
   appId?: string; appSecret?: string; verifyToken?: string;
   pageAccessToken?: string; pageId?: string; graphVersion: string;
 };
+/** Trim + strip wrapping quotes (common Vercel paste artefact). */
+const clean = (v: string | undefined): string | undefined => {
+  let s = v?.trim();
+  if (s && s.length >= 2 && ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'"))))
+    s = s.slice(1, -1).trim();
+  return s || undefined;
+};
 export function getMetaConfig(env: Record<string, string | undefined> = process.env): MetaConfig {
+  // Canonical names first; FB_* aliases from the earlier Vercel setup still work.
   return {
-    appId: env.META_APP_ID || undefined,
-    appSecret: env.META_APP_SECRET || undefined,
-    verifyToken: env.META_WEBHOOK_VERIFY_TOKEN || undefined,
-    pageAccessToken: env.PAGE_ACCESS_TOKEN || undefined,
-    pageId: env.META_PAGE_ID || undefined,
-    graphVersion: env.META_GRAPH_VERSION || "v21.0",
+    appId: clean(env.META_APP_ID) ?? clean(env.FB_APP_ID),
+    appSecret: clean(env.META_APP_SECRET) ?? clean(env.FB_APP_SECRET),
+    verifyToken: clean(env.META_WEBHOOK_VERIFY_TOKEN) ?? clean(env.FB_VERIFY_TOKEN),
+    pageAccessToken: clean(env.PAGE_ACCESS_TOKEN) ?? clean(env.META_PAGE_ACCESS_TOKEN),
+    pageId: clean(env.META_PAGE_ID),
+    graphVersion: clean(env.META_GRAPH_VERSION) ?? "v21.0",
   };
 }
 export const metaHealth = (c: MetaConfig) => ({
   configured: Boolean(c.appSecret && c.verifyToken && c.pageAccessToken),
+  appIdSet: Boolean(c.appId),
   webhookVerifyTokenSet: Boolean(c.verifyToken),
   appSecretSet: Boolean(c.appSecret),
   pageAccessTokenSet: Boolean(c.pageAccessToken),
