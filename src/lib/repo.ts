@@ -1,4 +1,5 @@
 import type { Prisma } from "@prisma/client";
+type CreditType = "TRIAL" | "TOPUP" | "REPLY" | "PHOTO" | "VOICE" | "INDEXING" | "REFUND";
 import { prisma } from "./db";
 import {
   hashPassword, hashSessionToken, newSessionToken, normalizeEmail,
@@ -203,7 +204,7 @@ export const canDebit = (balance: number, amount: number) =>
  * No DATABASE_URL => not_configured (demo), nothing debited or faked.
  */
 export async function debitWorkspaceCredits(workspaceId: string, amount: number,
-  opts: { refId?: string; note?: string; type?: string } = {}) {
+  opts: { refId?: string; note?: string; type?: CreditType } = {}) {
   const db = prisma();
   if (!db) return { ok: false, error: "not_configured" as const };
   if (!Number.isInteger(amount) || amount <= 0) return { ok: false, error: "invalid_amount" as const };

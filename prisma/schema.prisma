@@ -129,6 +129,7 @@ model Membership {
   workspaceId String
   role Role @default(AGENT)
   onDuty Boolean @default(false)
+  createdAt DateTime @default(now())
   user User @relation(fields:[userId],references:[id])
   workspace Workspace @relation(fields:[workspaceId],references:[id])
   @@unique([userId,workspaceId])
