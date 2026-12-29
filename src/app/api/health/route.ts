@@ -1,7 +1,6 @@
 import { NextResponse } from "next/server";
 import { dbHealth, prisma } from "@/lib/db";
 import { getMetaConfig, metaHealth } from "@/lib/meta";
-import { oauthConfigMissing } from "@/lib/meta-oauth";
 import { getModelConfig, modelHealth } from "@/lib/model";
 import { credentialPlugs } from "@/lib/complete";
 export const dynamic = "force-dynamic";
@@ -25,9 +24,7 @@ export async function GET() {
     commit: process.env.VERCEL_GIT_COMMIT_SHA?.slice(0, 12) ?? null,
     mode: dbHealth().mode,
     db: { ...dbHealth(), reachable: dbReachable, migrationsApplied },
-    meta: { ...metaHealth(getMetaConfig()),
-      facebookConnectConfigured: oauthConfigMissing().length === 0,
-      facebookConnectMissing: oauthConfigMissing() },
+    meta: metaHealth(getMetaConfig()),
     model: modelHealth(getModelConfig()),
     plugs: plugs.map((p) => ({ id: p.id, configured: p.configured, env: p.env })),
     readyForLiveCustomers: Boolean(dbReachable && plugs.find((p) => p.id === "model")?.configured && plugs.find((p) => p.id === "meta")?.configured),
