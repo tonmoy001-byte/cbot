@@ -1,79 +1,808 @@
 // cbot PostgreSQL schema — Phase 9 database + real auth. Apply only after
 // owner sets DATABASE_URL/DIRECT_URL in secure env (docs/database-setup.md).
-generator client { provider = "prisma-client-js" binaryTargets = ["native", "rhel-openssl-3.0.x"] }
-datasource db { provider = "postgresql" url = env("DATABASE_URL") directUrl = env("DIRECT_URL") }
+generator client {
+  provider = "prisma-client-js"
+  binaryTargets = ["native", "rhel-openssl-3.0.x"]
+}
+datasource db {
+  provider = "postgresql"
+  url = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
 
-enum Role { OWNER ADMIN AGENT VIEWER }
-enum ChannelType { MESSENGER INSTAGRAM WHATSAPP WEBSITE TIKTOK }
-enum ConversationMode { AI HUMAN }
-enum OrderStatus { DRAFT CONFIRMED SHIPPED DELIVERED CANCELLED RETURNED }
-enum CreditType { TRIAL TOPUP REPLY PHOTO VOICE INDEXING REFUND }
+enum Role {
+  OWNER
+  ADMIN
+  AGENT
+  VIEWER
+}
+enum ChannelType {
+  MESSENGER
+  INSTAGRAM
+  WHATSAPP
+  WEBSITE
+  TIKTOK
+}
+enum ConversationMode {
+  AI
+  HUMAN
+}
+enum OrderStatus {
+  DRAFT
+  CONFIRMED
+  SHIPPED
+  DELIVERED
+  CANCELLED
+  RETURNED
+}
+enum CreditType {
+  TRIAL
+  TOPUP
+  REPLY
+  PHOTO
+  VOICE
+  INDEXING
+  REFUND
+}
 
-model User { id String @id @default(cuid()) email String @unique name String? passwordHash String? memberships Membership[] sessions Session[] createdAt DateTime @default(now()) updatedAt DateTime @updatedAt }
+model User {
+  id String @id @default(cuid())
+  email String @unique
+  name String?
+  passwordHash String?
+  memberships Membership[]
+  sessions Session[]
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
 // Opaque session: cookie holds random token, DB stores only its SHA-256.
-model Session { id String @id @default(cuid()) userId String tokenHash String @unique expiresAt DateTime lastSeenAt DateTime @default(now()) revokedAt DateTime? userAgent String? user User @relation(fields:[userId],references:[id],onDelete:Cascade) createdAt DateTime @default(now()) @@index([userId,expiresAt]) }
-model Workspace { id String @id @default(cuid()) slug String @unique name String memberships Membership[] business BusinessProfile? channels Channel[] products Product[] categories Category[] customers Customer[] conversations Conversation[] orders Order[] leads Lead[] bookings Booking[] tickets Ticket[] notifications Notification[] activities Activity[] creditAccount CreditAccount? topups TopupOrder[] followups FollowupEnrollment[] broadcasts Broadcast[] shipments Shipment[] agentInstructions AgentInstruction[] socialPosts SocialPost[] widgetMessages WidgetMessage[] apiKeys ApiKey[] webhookEndpoints WebhookEndpoint[] auditLogs AuditLog[] teamGroups TeamGroup[] suppliers Supplier[] purchases Purchase[] expenses Expense[] stockLevels StockLevel[] callLogs CallLog[] knowledgeEntries KnowledgeEntry[] savedReplies SavedReply[] sequences Sequence[] teachFeedback TeachFeedback[] paymentLinks PaymentLink[] announcements Announcement[] feedbackItems FeedbackItem[] copilotActions CopilotAction[] knowledgeDocs KnowledgeDoc[] deliveryRules DeliveryRule[] offers Offer[] usageEvents UsageEvent[] coupons Coupon[] shopConfig ShopConfig? abandonedCarts AbandonedCart[] stockNotifies StockNotify[] teamInvites TeamInvite[] setupRequests SetupRequest[] unknownQuestions UnknownQuestion[] createdAt DateTime @default(now()) }
-model Membership { id String @id @default(cuid()) userId String workspaceId String role Role @default(AGENT) onDuty Boolean @default(false) user User @relation(fields:[userId],references:[id]) workspace Workspace @relation(fields:[workspaceId],references:[id]) @@unique([userId,workspaceId]) }
-model BusinessProfile { id String @id @default(cuid()) workspaceId String @unique type String phone String? address String? hours String? paymentNote String? description String? workspace Workspace @relation(fields:[workspaceId],references:[id]) }
-model Channel { id String @id @default(cuid()) workspaceId String type ChannelType externalId String tokenEncrypted String? tokenRef String? aiEnabled Boolean @default(false) waitSeconds Int @default(15) workspace Workspace @relation(fields:[workspaceId],references:[id]) conversations Conversation[] createdAt DateTime @default(now()) updatedAt DateTime @updatedAt @@unique([workspaceId,type,externalId]) @@index([type,externalId]) messengerEnabled Boolean @default(true) commentsEnabled Boolean @default(true) memoryEnabled Boolean @default(true) salesLeadsEnabled Boolean @default(false) salesReportingEnabled Boolean @default(true) commentRules Json? postCommentRules Json? }
-model Customer { id String @id @default(cuid()) workspaceId String name String? phone String? externalId String? optOut Boolean @default(false) workspace Workspace @relation(fields:[workspaceId],references:[id]) conversations Conversation[] orders Order[] createdAt DateTime @default(now()) updatedAt DateTime @updatedAt @@unique([workspaceId,externalId]) @@index([workspaceId,phone]) }
-model Conversation { id String @id @default(cuid()) workspaceId String channelId String customerId String mode ConversationMode @default(AI) status String @default("open") assignedTo String? handoverReason String? autoRevertAt DateTime? unknownCount Int @default(0) welcomeSentAt DateTime? lastCustomerAt DateTime? windowExpiresAt DateTime? workspace Workspace @relation(fields:[workspaceId],references:[id]) channel Channel @relation(fields:[channelId],references:[id]) customer Customer @relation(fields:[customerId],references:[id]) messages Message[] orders Order[] createdAt DateTime @default(now()) updatedAt DateTime @updatedAt @@unique([channelId,customerId]) @@index([workspaceId,status,updatedAt]) labels Json? claimedBy String? claimedAt DateTime? lastActivityAt DateTime? }
-model Message { id String @id @default(cuid()) conversationId String direction String sender String @default("customer") type String @default("text") body String? transcript String? attachmentRef String? providerMessageId String? @unique creditCharged Int @default(0) conversation Conversation @relation(fields:[conversationId],references:[id],onDelete:Cascade) createdAt DateTime @default(now()) }
-model Category { id String @id @default(cuid()) workspaceId String name String workspace Workspace @relation(fields:[workspaceId],references:[id]) products Product[] }
-model Product { id String @id @default(cuid()) workspaceId String categoryId String? sku String name String description String? priceBdt Int stock Int @default(0) photos Json? variants Json? active Boolean @default(true) workspace Workspace @relation(fields:[workspaceId],references:[id]) category Category? @relation(fields:[categoryId],references:[id]) @@unique([workspaceId,sku]) costBdt Int? }
-model KnowledgeEntry { id String @id @default(cuid()) workspaceId String question String answer String workspace Workspace @relation(fields:[workspaceId],references:[id],onDelete:Cascade) updatedAt DateTime @updatedAt @@index([workspaceId]) }
-model SavedReply { id String @id @default(cuid()) workspaceId String trigger String shortcut String? answer String workspace Workspace @relation(fields:[workspaceId],references:[id],onDelete:Cascade) updatedAt DateTime @updatedAt @@index([workspaceId]) }
-model DeliveryRule { id String @id @default(cuid()) workspaceId String zone String chargeBdt Int freeAboveBdt Int? workspace Workspace @relation(fields:[workspaceId],references:[id],onDelete:Cascade) @@unique([workspaceId,zone]) }
-model Offer { id String @id @default(cuid()) workspaceId String code String maxDiscountBdt Int active Boolean @default(true) workspace Workspace @relation(fields:[workspaceId],references:[id],onDelete:Cascade) @@unique([workspaceId,code]) }
-model Order { riskScore Int @default(0) riskLabel String @default("safe") riskReasons Json? exportLockedAt DateTime? id String @id @default(cuid()) workspaceId String customerId String? conversationId String? status OrderStatus @default(DRAFT) items Json subtotalBdt Int deliveryBdt Int discountBdt Int totalBdt Int name String? phone String? address String? zone String? statusTokenHash String? workspace Workspace @relation(fields:[workspaceId],references:[id]) customer Customer? @relation(fields:[customerId],references:[id]) conversation Conversation? @relation(fields:[conversationId],references:[id]) createdAt DateTime @default(now()) updatedAt DateTime @updatedAt @@index([workspaceId,status,createdAt]) }
-model Lead { id String @id @default(cuid()) workspaceId String name String? phone String? interest String? status String @default("new") stage String @default("new") lossReason String? nextActionAt DateTime? source String? note String? workspace Workspace @relation(fields:[workspaceId],references:[id]) pageId String? postId String? commentId String? messengerId String? }
-model Booking { id String @id @default(cuid()) workspaceId String name String? phone String? service String? startsAt DateTime? proposedAt DateTime? advanceBdt Int @default(0) advanceVerifiedAt DateTime? reminderAt DateTime? status String @default("pending") note String? workspace Workspace @relation(fields:[workspaceId],references:[id]) }
-model Ticket { id String @id @default(cuid()) workspaceId String category String status String @default("open") workspace Workspace @relation(fields:[workspaceId],references:[id]) }
-model Notification { id String @id @default(cuid()) workspaceId String type String body String who String? why String? assignedTo String? dueAt DateTime? doneAt DateTime? readAt DateTime? workspace Workspace @relation(fields:[workspaceId],references:[id]) createdAt DateTime @default(now()) conversationId String? priority String @default("normal") }
-model Activity { id String @id @default(cuid()) workspaceId String type String body String workspace Workspace @relation(fields:[workspaceId],references:[id]) createdAt DateTime @default(now()) actor String? action String? target String? detail Json? }
-model CreditAccount { id String @id @default(cuid()) workspaceId String @unique balance Int @default(0) trialEndsAt DateTime? workspace Workspace @relation(fields:[workspaceId],references:[id]) ledger CreditLedger[] }
-model CreditLedger { id String @id @default(cuid()) accountId String type CreditType credits Int balanceAfter Int refId String? note String? account CreditAccount @relation(fields:[accountId],references:[id]) createdAt DateTime @default(now()) }
-model AgentInstruction { id String @id @default(cuid()) workspaceId String version Int status String body String? sourceFeedbackIds Json? regression Json? publishedBy String? publishedAt DateTime? voiceStyle String? disclosure String workspace Workspace @relation(fields:[workspaceId],references:[id]) }
-model UsageEvent { id String @id @default(cuid()) workspaceId String type String refId String? workspace Workspace @relation(fields:[workspaceId],references:[id],onDelete:Cascade) createdAt DateTime @default(now()) @@index([workspaceId,type,createdAt]) }
+model Session {
+  id String @id @default(cuid())
+  userId String
+  tokenHash String @unique
+  expiresAt DateTime
+  lastSeenAt DateTime @default(now())
+  revokedAt DateTime?
+  userAgent String?
+  user User @relation(fields:[userId],references:[id],onDelete:Cascade)
+  createdAt DateTime @default(now())
+  @@index([userId,expiresAt])
+}
+model Workspace {
+  id String @id @default(cuid())
+  slug String @unique
+  name String
+  memberships Membership[]
+  business BusinessProfile?
+  channels Channel[]
+  products Product[]
+  categories Category[]
+  customers Customer[]
+  conversations Conversation[]
+  orders Order[]
+  leads Lead[]
+  bookings Booking[]
+  tickets Ticket[]
+  notifications Notification[]
+  activities Activity[]
+  creditAccount CreditAccount?
+  topups TopupOrder[]
+  followups FollowupEnrollment[]
+  broadcasts Broadcast[]
+  shipments Shipment[]
+  agentInstructions AgentInstruction[]
+  socialPosts SocialPost[]
+  widgetMessages WidgetMessage[]
+  apiKeys ApiKey[]
+  webhookEndpoints WebhookEndpoint[]
+  auditLogs AuditLog[]
+  teamGroups TeamGroup[]
+  suppliers Supplier[]
+  purchases Purchase[]
+  expenses Expense[]
+  stockLevels StockLevel[]
+  callLogs CallLog[]
+  knowledgeEntries KnowledgeEntry[]
+  savedReplies SavedReply[]
+  sequences Sequence[]
+  teachFeedback TeachFeedback[]
+  paymentLinks PaymentLink[]
+  announcements Announcement[]
+  feedbackItems FeedbackItem[]
+  copilotActions CopilotAction[]
+  knowledgeDocs KnowledgeDoc[]
+  deliveryRules DeliveryRule[]
+  offers Offer[]
+  usageEvents UsageEvent[]
+  coupons Coupon[]
+  shopConfig ShopConfig?
+  abandonedCarts AbandonedCart[]
+  stockNotifies StockNotify[]
+  teamInvites TeamInvite[]
+  setupRequests SetupRequest[]
+  unknownQuestions UnknownQuestion[]
+  createdAt DateTime @default(now())
+}
+model Membership {
+  id String @id @default(cuid())
+  userId String
+  workspaceId String
+  role Role @default(AGENT)
+  onDuty Boolean @default(false)
+  user User @relation(fields:[userId],references:[id])
+  workspace Workspace @relation(fields:[workspaceId],references:[id])
+  @@unique([userId,workspaceId])
+}
+model BusinessProfile {
+  id String @id @default(cuid())
+  workspaceId String @unique
+  type String
+  phone String?
+  address String?
+  hours String?
+  paymentNote String?
+  description String?
+  workspace Workspace @relation(fields:[workspaceId],references:[id])
+}
+model Channel {
+  id String @id @default(cuid())
+  workspaceId String
+  type ChannelType
+  externalId String
+  tokenEncrypted String?
+  tokenRef String?
+  aiEnabled Boolean @default(false)
+  waitSeconds Int @default(15)
+  workspace Workspace @relation(fields:[workspaceId],references:[id])
+  conversations Conversation[]
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  @@unique([workspaceId,type,externalId])
+  @@index([type,externalId])
+  messengerEnabled Boolean @default(true)
+  commentsEnabled Boolean @default(true)
+  memoryEnabled Boolean @default(true)
+  salesLeadsEnabled Boolean @default(false)
+  salesReportingEnabled Boolean @default(true)
+  commentRules Json?
+  postCommentRules Json?
+}
+model Customer {
+  id String @id @default(cuid())
+  workspaceId String
+  name String?
+  phone String?
+  externalId String?
+  optOut Boolean @default(false)
+  workspace Workspace @relation(fields:[workspaceId],references:[id])
+  conversations Conversation[]
+  orders Order[]
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  @@unique([workspaceId,externalId])
+  @@index([workspaceId,phone])
+}
+model Conversation {
+  id String @id @default(cuid())
+  workspaceId String
+  channelId String
+  customerId String
+  mode ConversationMode @default(AI)
+  status String @default("open")
+  assignedTo String?
+  handoverReason String?
+  autoRevertAt DateTime?
+  unknownCount Int @default(0)
+  welcomeSentAt DateTime?
+  lastCustomerAt DateTime?
+  windowExpiresAt DateTime?
+  workspace Workspace @relation(fields:[workspaceId],references:[id])
+  channel Channel @relation(fields:[channelId],references:[id])
+  customer Customer @relation(fields:[customerId],references:[id])
+  messages Message[]
+  orders Order[]
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  @@unique([channelId,customerId])
+  @@index([workspaceId,status,updatedAt])
+  labels Json?
+  claimedBy String?
+  claimedAt DateTime?
+  lastActivityAt DateTime?
+}
+model Message {
+  id String @id @default(cuid())
+  conversationId String
+  direction String
+  sender String @default("customer")
+  type String @default("text")
+  body String?
+  transcript String?
+  attachmentRef String?
+  providerMessageId String? @unique
+  creditCharged Int @default(0)
+  conversation Conversation @relation(fields:[conversationId],references:[id],onDelete:Cascade)
+  createdAt DateTime @default(now())
+}
+model Category {
+  id String @id @default(cuid())
+  workspaceId String
+  name String
+  workspace Workspace @relation(fields:[workspaceId],references:[id])
+  products Product[]
+}
+model Product {
+  id String @id @default(cuid())
+  workspaceId String
+  categoryId String?
+  sku String
+  name String
+  description String?
+  priceBdt Int
+  stock Int @default(0)
+  photos Json?
+  variants Json?
+  active Boolean @default(true)
+  workspace Workspace @relation(fields:[workspaceId],references:[id])
+  category Category? @relation(fields:[categoryId],references:[id])
+  @@unique([workspaceId,sku])
+  costBdt Int?
+}
+model KnowledgeEntry {
+  id String @id @default(cuid())
+  workspaceId String
+  question String
+  answer String
+  workspace Workspace @relation(fields:[workspaceId],references:[id],onDelete:Cascade)
+  updatedAt DateTime @updatedAt
+  @@index([workspaceId])
+}
+model SavedReply {
+  id String @id @default(cuid())
+  workspaceId String
+  trigger String
+  shortcut String?
+  answer String
+  workspace Workspace @relation(fields:[workspaceId],references:[id],onDelete:Cascade)
+  updatedAt DateTime @updatedAt
+  @@index([workspaceId])
+}
+model DeliveryRule {
+  id String @id @default(cuid())
+  workspaceId String
+  zone String
+  chargeBdt Int
+  freeAboveBdt Int?
+  workspace Workspace @relation(fields:[workspaceId],references:[id],onDelete:Cascade)
+  @@unique([workspaceId,zone])
+}
+model Offer {
+  id String @id @default(cuid())
+  workspaceId String
+  code String
+  maxDiscountBdt Int
+  active Boolean @default(true)
+  workspace Workspace @relation(fields:[workspaceId],references:[id],onDelete:Cascade)
+  @@unique([workspaceId,code])
+}
+model Order {
+  riskScore Int @default(0)
+  riskLabel String @default("safe")
+  riskReasons Json?
+  exportLockedAt DateTime?
+  id String @id @default(cuid())
+  workspaceId String
+  customerId String?
+  conversationId String?
+  status OrderStatus @default(DRAFT)
+  items Json
+  subtotalBdt Int
+  deliveryBdt Int
+  discountBdt Int
+  totalBdt Int
+  name String?
+  phone String?
+  address String?
+  zone String?
+  statusTokenHash String?
+  workspace Workspace @relation(fields:[workspaceId],references:[id])
+  customer Customer? @relation(fields:[customerId],references:[id])
+  conversation Conversation? @relation(fields:[conversationId],references:[id])
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  @@index([workspaceId,status,createdAt])
+}
+model Lead {
+  id String @id @default(cuid())
+  workspaceId String
+  name String?
+  phone String?
+  interest String?
+  status String @default("new")
+  stage String @default("new")
+  lossReason String?
+  nextActionAt DateTime?
+  source String?
+  note String?
+  workspace Workspace @relation(fields:[workspaceId],references:[id])
+  pageId String?
+  postId String?
+  commentId String?
+  messengerId String?
+}
+model Booking {
+  id String @id @default(cuid())
+  workspaceId String
+  name String?
+  phone String?
+  service String?
+  startsAt DateTime?
+  proposedAt DateTime?
+  advanceBdt Int @default(0)
+  advanceVerifiedAt DateTime?
+  reminderAt DateTime?
+  status String @default("pending")
+  note String?
+  workspace Workspace @relation(fields:[workspaceId],references:[id])
+}
+model Ticket {
+  id String @id @default(cuid())
+  workspaceId String
+  category String
+  status String @default("open")
+  workspace Workspace @relation(fields:[workspaceId],references:[id])
+}
+model Notification {
+  id String @id @default(cuid())
+  workspaceId String
+  type String
+  body String
+  who String?
+  why String?
+  assignedTo String?
+  dueAt DateTime?
+  doneAt DateTime?
+  readAt DateTime?
+  workspace Workspace @relation(fields:[workspaceId],references:[id])
+  createdAt DateTime @default(now())
+  conversationId String?
+  priority String @default("normal")
+}
+model Activity {
+  id String @id @default(cuid())
+  workspaceId String
+  type String
+  body String
+  workspace Workspace @relation(fields:[workspaceId],references:[id])
+  createdAt DateTime @default(now())
+  actor String?
+  action String?
+  target String?
+  detail Json?
+}
+model CreditAccount {
+  id String @id @default(cuid())
+  workspaceId String @unique
+  balance Int @default(0)
+  trialEndsAt DateTime?
+  workspace Workspace @relation(fields:[workspaceId],references:[id])
+  ledger CreditLedger[]
+}
+model CreditLedger {
+  id String @id @default(cuid())
+  accountId String
+  type CreditType
+  credits Int
+  balanceAfter Int
+  refId String?
+  note String?
+  account CreditAccount @relation(fields:[accountId],references:[id])
+  createdAt DateTime @default(now())
+}
+model AgentInstruction {
+  id String @id @default(cuid())
+  workspaceId String
+  version Int
+  status String
+  body String?
+  sourceFeedbackIds Json?
+  regression Json?
+  publishedBy String?
+  publishedAt DateTime?
+  voiceStyle String?
+  disclosure String
+  workspace Workspace @relation(fields:[workspaceId],references:[id])
+}
+model UsageEvent {
+  id String @id @default(cuid())
+  workspaceId String
+  type String
+  refId String?
+  workspace Workspace @relation(fields:[workspaceId],references:[id],onDelete:Cascade)
+  createdAt DateTime @default(now())
+  @@index([workspaceId,type,createdAt])
+}
 
-enum TopupStatus { PENDING PAID FAILED EXPIRED }
-model TopupOrder { id String @id @default(cuid()) workspaceId String credits Int amountBdt Int method String status TopupStatus @default(PENDING) providerRef String? paymentId String? expiresAt DateTime paidAt DateTime? workspace Workspace @relation(fields:[workspaceId],references:[id]) createdAt DateTime @default(now()) @@unique([providerRef]) }
+enum TopupStatus {
+  PENDING
+  PAID
+  FAILED
+  EXPIRED
+}
+model TopupOrder {
+  id String @id @default(cuid())
+  workspaceId String
+  credits Int
+  amountBdt Int
+  method String
+  status TopupStatus @default(PENDING)
+  providerRef String?
+  paymentId String?
+  expiresAt DateTime
+  paidAt DateTime?
+  workspace Workspace @relation(fields:[workspaceId],references:[id])
+  createdAt DateTime @default(now())
+  @@unique([providerRef])
+}
 
-model FollowupEnrollment { id String @id @default(cuid()) workspaceId String customerId String kind String refId String? status String @default("active") stepIndex Int @default(0) nextDueAt DateTime stopReason String? workspace Workspace @relation(fields:[workspaceId],references:[id]) createdAt DateTime @default(now()) }
-model Broadcast { id String @id @default(cuid()) workspaceId String title String message String segment String scheduledAt DateTime status String @default("scheduled") recipientIds Json excluded Int @default(0) workspace Workspace @relation(fields:[workspaceId],references:[id]) createdAt DateTime @default(now()) }
-model Shipment { id String @id @default(cuid()) workspaceId String orderId String courier String trackingCode String status String @default("created") customerId String? workspace Workspace @relation(fields:[workspaceId],references:[id]) updatedAt DateTime @updatedAt }
+model FollowupEnrollment {
+  id String @id @default(cuid())
+  workspaceId String
+  customerId String
+  kind String
+  refId String?
+  status String @default("active")
+  stepIndex Int @default(0)
+  nextDueAt DateTime
+  stopReason String?
+  workspace Workspace @relation(fields:[workspaceId],references:[id])
+  createdAt DateTime @default(now())
+}
+model Broadcast {
+  id String @id @default(cuid())
+  workspaceId String
+  title String
+  message String
+  segment String
+  scheduledAt DateTime
+  status String @default("scheduled")
+  recipientIds Json
+  excluded Int @default(0)
+  workspace Workspace @relation(fields:[workspaceId],references:[id])
+  createdAt DateTime @default(now())
+}
+model Shipment {
+  id String @id @default(cuid())
+  workspaceId String
+  orderId String
+  courier String
+  trackingCode String
+  status String @default("created")
+  customerId String?
+  workspace Workspace @relation(fields:[workspaceId],references:[id])
+  updatedAt DateTime @updatedAt
+}
 
-model SocialPost { id String @id @default(cuid()) workspaceId String text String platforms Json scheduledAt DateTime status String @default("scheduled") results Json? workspace Workspace @relation(fields:[workspaceId],references:[id]) createdAt DateTime @default(now()) }
-model WidgetMessage { id String @id @default(cuid()) workspaceId String visitorId String direction String body String seq Int workspace Workspace @relation(fields:[workspaceId],references:[id]) createdAt DateTime @default(now()) @@index([workspaceId,visitorId,seq]) }
+model SocialPost {
+  id String @id @default(cuid())
+  workspaceId String
+  text String
+  platforms Json
+  scheduledAt DateTime
+  status String @default("scheduled")
+  results Json?
+  workspace Workspace @relation(fields:[workspaceId],references:[id])
+  createdAt DateTime @default(now())
+}
+model WidgetMessage {
+  id String @id @default(cuid())
+  workspaceId String
+  visitorId String
+  direction String
+  body String
+  seq Int
+  workspace Workspace @relation(fields:[workspaceId],references:[id])
+  createdAt DateTime @default(now())
+  @@index([workspaceId,visitorId,seq])
+}
 
-model ApiKey { id String @id @default(cuid()) workspaceId String mode String prefix String last4 String hash String @unique scopes Json revokedAt DateTime? lastUsedAt DateTime? workspace Workspace @relation(fields:[workspaceId],references:[id]) createdAt DateTime @default(now()) }
-model WebhookEndpoint { id String @id @default(cuid()) workspaceId String url String events Json secretEncrypted String? secretHash String active Boolean @default(true) workspace Workspace @relation(fields:[workspaceId],references:[id]) deliveries WebhookDelivery[] createdAt DateTime @default(now()) }
-model WebhookDelivery { id String @id @default(cuid()) endpointId String event String status String attempts Json signature String endpoint WebhookEndpoint @relation(fields:[endpointId],references:[id]) createdAt DateTime @default(now()) }
-model AuditLog { id String @id @default(cuid()) workspaceId String actor String action String target String detail String prevHash String hash String workspace Workspace @relation(fields:[workspaceId],references:[id]) createdAt DateTime @default(now()) }
-model TeamGroup { id String @id @default(cuid()) workspaceId String name String preset String? permissions Json? workspace Workspace @relation(fields:[workspaceId],references:[id]) }
-model Supplier { id String @id @default(cuid()) workspaceId String name String phone String? workspace Workspace @relation(fields:[workspaceId],references:[id]) purchases Purchase[] }
-model Purchase { id String @id @default(cuid()) workspaceId String supplierId String productId String qty Int unitCostBdt Int totalBdt Int place String workspace Workspace @relation(fields:[workspaceId],references:[id]) supplier Supplier @relation(fields:[supplierId],references:[id]) createdAt DateTime @default(now()) }
-model Expense { id String @id @default(cuid()) workspaceId String label String amountBdt Int workspace Workspace @relation(fields:[workspaceId],references:[id]) createdAt DateTime @default(now()) }
-model StockLevel { id String @id @default(cuid()) workspaceId String productId String place String qty Int reorderAt Int @default(5) workspace Workspace @relation(fields:[workspaceId],references:[id]) @@unique([workspaceId,productId,place]) unitCostBdt Int? }
-model CallLog { id String @id @default(cuid()) workspaceId String fromNumber String status String note String? transcript String? workspace Workspace @relation(fields:[workspaceId],references:[id]) createdAt DateTime @default(now()) customer String? phone String? reason String? outcome String? outcomeNote String? assignedTo String? dueAt DateTime? promisedAt DateTime? }
+model ApiKey {
+  id String @id @default(cuid())
+  workspaceId String
+  mode String
+  prefix String
+  last4 String
+  hash String @unique
+  scopes Json
+  revokedAt DateTime?
+  lastUsedAt DateTime?
+  workspace Workspace @relation(fields:[workspaceId],references:[id])
+  createdAt DateTime @default(now())
+}
+model WebhookEndpoint {
+  id String @id @default(cuid())
+  workspaceId String
+  url String
+  events Json
+  secretEncrypted String?
+  secretHash String
+  active Boolean @default(true)
+  workspace Workspace @relation(fields:[workspaceId],references:[id])
+  deliveries WebhookDelivery[]
+  createdAt DateTime @default(now())
+}
+model WebhookDelivery {
+  id String @id @default(cuid())
+  endpointId String
+  event String
+  status String
+  attempts Json
+  signature String
+  endpoint WebhookEndpoint @relation(fields:[endpointId],references:[id])
+  createdAt DateTime @default(now())
+}
+model AuditLog {
+  id String @id @default(cuid())
+  workspaceId String
+  actor String
+  action String
+  target String
+  detail String
+  prevHash String
+  hash String
+  workspace Workspace @relation(fields:[workspaceId],references:[id])
+  createdAt DateTime @default(now())
+}
+model TeamGroup {
+  id String @id @default(cuid())
+  workspaceId String
+  name String
+  preset String?
+  permissions Json?
+  workspace Workspace @relation(fields:[workspaceId],references:[id])
+}
+model Supplier {
+  id String @id @default(cuid())
+  workspaceId String
+  name String
+  phone String?
+  workspace Workspace @relation(fields:[workspaceId],references:[id])
+  purchases Purchase[]
+}
+model Purchase {
+  id String @id @default(cuid())
+  workspaceId String
+  supplierId String
+  productId String
+  qty Int
+  unitCostBdt Int
+  totalBdt Int
+  place String
+  workspace Workspace @relation(fields:[workspaceId],references:[id])
+  supplier Supplier @relation(fields:[supplierId],references:[id])
+  createdAt DateTime @default(now())
+}
+model Expense {
+  id String @id @default(cuid())
+  workspaceId String
+  label String
+  amountBdt Int
+  workspace Workspace @relation(fields:[workspaceId],references:[id])
+  createdAt DateTime @default(now())
+}
+model StockLevel {
+  id String @id @default(cuid())
+  workspaceId String
+  productId String
+  place String
+  qty Int
+  reorderAt Int @default(5)
+  workspace Workspace @relation(fields:[workspaceId],references:[id])
+  @@unique([workspaceId,productId,place])
+  unitCostBdt Int?
+}
+model CallLog {
+  id String @id @default(cuid())
+  workspaceId String
+  fromNumber String
+  status String
+  note String?
+  transcript String?
+  workspace Workspace @relation(fields:[workspaceId],references:[id])
+  createdAt DateTime @default(now())
+  customer String?
+  phone String?
+  reason String?
+  outcome String?
+  outcomeNote String?
+  assignedTo String?
+  dueAt DateTime?
+  promisedAt DateTime?
+}
 
 // P0 welcome sequence: ordered free steps on first customer message.
-model Sequence { id String @id @default(cuid()) workspaceId String name String trigger String @default("first-message") enabled Boolean @default(true) steps SequenceStep[] workspace Workspace @relation(fields:[workspaceId],references:[id],onDelete:Cascade) createdAt DateTime @default(now()) updatedAt DateTime @updatedAt @@index([workspaceId,trigger]) }
-model SequenceStep { id String @id @default(cuid()) sequenceId String position Int kind String title String body String url String? productIds Json? enabled Boolean @default(true) delayMs Int @default(0) sequence Sequence @relation(fields:[sequenceId],references:[id],onDelete:Cascade) @@index([sequenceId,position]) }
+model Sequence {
+  id String @id @default(cuid())
+  workspaceId String
+  name String
+  trigger String @default("first-message")
+  enabled Boolean @default(true)
+  steps SequenceStep[]
+  workspace Workspace @relation(fields:[workspaceId],references:[id],onDelete:Cascade)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  @@index([workspaceId,trigger])
+}
+model SequenceStep {
+  id String @id @default(cuid())
+  sequenceId String
+  position Int
+  kind String
+  title String
+  body String
+  url String?
+  productIds Json?
+  enabled Boolean @default(true)
+  delayMs Int @default(0)
+  sequence Sequence @relation(fields:[sequenceId],references:[id],onDelete:Cascade)
+  @@index([sequenceId,position])
+}
 
 // Remaining modules phase: teach, paylinks, ops.
-model TeachFeedback { id String @id @default(cuid()) workspaceId String messageId String? rating String reason String? correction String? diff Json? replay Json? status String @default("open") workspace Workspace @relation(fields:[workspaceId],references:[id],onDelete:Cascade) createdAt DateTime @default(now()) @@index([workspaceId,createdAt]) }
-model PaymentLink { id String @id @default(cuid()) workspaceId String tokenHash String @unique amountBdt Int purpose String status String @default("pending") expiresAt DateTime paidAt DateTime? providerRef String? workspace Workspace @relation(fields:[workspaceId],references:[id],onDelete:Cascade) createdAt DateTime @default(now()) @@index([workspaceId,createdAt]) }
-model Announcement { id String @id @default(cuid()) workspaceId String title String body String kind String @default("banner") active Boolean @default(true) workspace Workspace @relation(fields:[workspaceId],references:[id],onDelete:Cascade) createdAt DateTime @default(now()) startsAt DateTime? endsAt DateTime? readBy Json? }
-model FeedbackItem { id String @id @default(cuid()) workspaceId String category String body String screenshotRef String? voiceRef String? status String @default("open") workspace Workspace @relation(fields:[workspaceId],references:[id],onDelete:Cascade) createdAt DateTime @default(now()) rating Int? }
-model CopilotAction { id String @id @default(cuid()) workspaceId String kind String summary String payload Json status String @default("proposed") confirmedBy String? workspace Workspace @relation(fields:[workspaceId],references:[id],onDelete:Cascade) createdAt DateTime @default(now()) }
-model KnowledgeDoc { id String @id @default(cuid()) workspaceId String title String source String chunks Json indexedAt DateTime? workspace Workspace @relation(fields:[workspaceId],references:[id],onDelete:Cascade) createdAt DateTime @default(now()) }
+model TeachFeedback {
+  id String @id @default(cuid())
+  workspaceId String
+  messageId String?
+  rating String
+  reason String?
+  correction String?
+  diff Json?
+  replay Json?
+  status String @default("open")
+  workspace Workspace @relation(fields:[workspaceId],references:[id],onDelete:Cascade)
+  createdAt DateTime @default(now())
+  @@index([workspaceId,createdAt])
+}
+model PaymentLink {
+  id String @id @default(cuid())
+  workspaceId String
+  tokenHash String @unique
+  amountBdt Int
+  purpose String
+  status String @default("pending")
+  expiresAt DateTime
+  paidAt DateTime?
+  providerRef String?
+  workspace Workspace @relation(fields:[workspaceId],references:[id],onDelete:Cascade)
+  createdAt DateTime @default(now())
+  @@index([workspaceId,createdAt])
+}
+model Announcement {
+  id String @id @default(cuid())
+  workspaceId String
+  title String
+  body String
+  kind String @default("banner")
+  active Boolean @default(true)
+  workspace Workspace @relation(fields:[workspaceId],references:[id],onDelete:Cascade)
+  createdAt DateTime @default(now())
+  startsAt DateTime?
+  endsAt DateTime?
+  readBy Json?
+}
+model FeedbackItem {
+  id String @id @default(cuid())
+  workspaceId String
+  category String
+  body String
+  screenshotRef String?
+  voiceRef String?
+  status String @default("open")
+  workspace Workspace @relation(fields:[workspaceId],references:[id],onDelete:Cascade)
+  createdAt DateTime @default(now())
+  rating Int?
+}
+model CopilotAction {
+  id String @id @default(cuid())
+  workspaceId String
+  kind String
+  summary String
+  payload Json
+  status String @default("proposed")
+  confirmedBy String?
+  workspace Workspace @relation(fields:[workspaceId],references:[id],onDelete:Cascade)
+  createdAt DateTime @default(now())
+}
+model KnowledgeDoc {
+  id String @id @default(cuid())
+  workspaceId String
+  title String
+  source String
+  chunks Json
+  indexedAt DateTime?
+  workspace Workspace @relation(fields:[workspaceId],references:[id],onDelete:Cascade)
+  createdAt DateTime @default(now())
+}
 
 // Complete layer: shop extras, invites, setup service, unknown queue.
-model Coupon { id String @id @default(cuid()) workspaceId String code String kind String value Int active Boolean @default(true) expiresAt DateTime? minSubtotalBdt Int? workspace Workspace @relation(fields:[workspaceId],references:[id],onDelete:Cascade) @@unique([workspaceId,code]) }
-model ShopConfig { id String @id @default(cuid()) workspaceId String @unique slug String @unique open Boolean @default(true) look String @default("minimal") color String @default("#14532d") heroPhotos Json? sections Json? pages Json? popup Json? paidUntil DateTime? workspace Workspace @relation(fields:[workspaceId],references:[id],onDelete:Cascade) }
-model AbandonedCart { id String @id @default(cuid()) workspaceId String phone String amountBdt Int contactedAt DateTime? workspace Workspace @relation(fields:[workspaceId],references:[id],onDelete:Cascade) createdAt DateTime @default(now()) }
-model StockNotify { id String @id @default(cuid()) workspaceId String productId String phone String notifiedAt DateTime? workspace Workspace @relation(fields:[workspaceId],references:[id],onDelete:Cascade) createdAt DateTime @default(now()) }
-model TeamInvite { id String @id @default(cuid()) workspaceId String email String groupName String tokenHash String @unique expiresAt DateTime acceptedAt DateTime? workspace Workspace @relation(fields:[workspaceId],references:[id],onDelete:Cascade) createdAt DateTime @default(now()) preset String? }
-model SetupRequest { id String @id @default(cuid()) workspaceId String status String @default("requested") feeBdt Int @default(3000) workspace Workspace @relation(fields:[workspaceId],references:[id],onDelete:Cascade) createdAt DateTime @default(now()) checklist Json? offeredAt DateTime? paidAt DateTime? doneAt DateTime? }
-model UnknownQuestion { id String @id @default(cuid()) workspaceId String key String question String count Int @default(1) status String @default("open") draftAnswer String? workspace Workspace @relation(fields:[workspaceId],references:[id],onDelete:Cascade) createdAt DateTime @default(now()) updatedAt DateTime @updatedAt @@unique([workspaceId,key]) }
+model Coupon {
+  id String @id @default(cuid())
+  workspaceId String
+  code String
+  kind String
+  value Int
+  active Boolean @default(true)
+  expiresAt DateTime?
+  minSubtotalBdt Int?
+  workspace Workspace @relation(fields:[workspaceId],references:[id],onDelete:Cascade)
+  @@unique([workspaceId,code])
+}
+model ShopConfig {
+  id String @id @default(cuid())
+  workspaceId String @unique
+  slug String @unique
+  open Boolean @default(true)
+  look String @default("minimal")
+  color String @default("#14532d")
+  heroPhotos Json?
+  sections Json?
+  pages Json?
+  popup Json?
+  paidUntil DateTime?
+  workspace Workspace @relation(fields:[workspaceId],references:[id],onDelete:Cascade)
+}
+model AbandonedCart {
+  id String @id @default(cuid())
+  workspaceId String
+  phone String
+  amountBdt Int
+  contactedAt DateTime?
+  workspace Workspace @relation(fields:[workspaceId],references:[id],onDelete:Cascade)
+  createdAt DateTime @default(now())
+}
+model StockNotify {
+  id String @id @default(cuid())
+  workspaceId String
+  productId String
+  phone String
+  notifiedAt DateTime?
+  workspace Workspace @relation(fields:[workspaceId],references:[id],onDelete:Cascade)
+  createdAt DateTime @default(now())
+}
+model TeamInvite {
+  id String @id @default(cuid())
+  workspaceId String
+  email String
+  groupName String
+  tokenHash String @unique
+  expiresAt DateTime
+  acceptedAt DateTime?
+  workspace Workspace @relation(fields:[workspaceId],references:[id],onDelete:Cascade)
+  createdAt DateTime @default(now())
+  preset String?
+}
+model SetupRequest {
+  id String @id @default(cuid())
+  workspaceId String
+  status String @default("requested")
+  feeBdt Int @default(3000)
+  workspace Workspace @relation(fields:[workspaceId],references:[id],onDelete:Cascade)
+  createdAt DateTime @default(now())
+  checklist Json?
+  offeredAt DateTime?
+  paidAt DateTime?
+  doneAt DateTime?
+}
+model UnknownQuestion {
+  id String @id @default(cuid())
+  workspaceId String
+  key String
+  question String
+  count Int @default(1)
+  status String @default("open")
+  draftAnswer String?
+  workspace Workspace @relation(fields:[workspaceId],references:[id],onDelete:Cascade)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  @@unique([workspaceId,key])
+}
