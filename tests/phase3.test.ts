@@ -107,9 +107,14 @@ test("handler: message wires into engine, reply attempt not_configured, duplicat
   const comment = parseWebhook({ entry: [{ id: "page1", changes: [
     { field: "feed", value: { item: "comment", verb: "add", comment_id: "c9", message: "order korte chai", from: { id: "u2" } } },
   ] }] })[0];
-  const cr = await handleMetaEvent(comment, { engine: r.engine, adapter, dedupe });
-  assert.equal(cr.action, "comment_private-reply_lead");
+  // No engagement scopes/token: comment action fails honestly, no lead
+  // is captured from a private reply that never sent.
+  let leads = 0;
+  const cr = await handleMetaEvent(comment, { engine: r.engine, adapter, dedupe, onLead: () => { leads++; } });
+  assert.equal(cr.action, "comment_private-reply_failed_not_configured");
   assert.equal(cr.send?.error, "not_configured");
+  assert.equal(cr.lead, undefined);
+  assert.equal(leads, 0);
 });
 
 test("handler sequence: hi then earbuds both reply, no handover lock", async () => {

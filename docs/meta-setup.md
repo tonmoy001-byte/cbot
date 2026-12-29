@@ -23,16 +23,19 @@ local `.env.local` (git-ignored).
    `https://<your-domain>/api/meta/webhook`
 3. Verify token: invent a random string, set it as
    `META_WEBHOOK_VERIFY_TOKEN` in env and paste the same value in Meta.
-4. Subscribe the Page to fields: `messages`, `messaging_postbacks`, `feed`
-   (feed covers comments).
+4. Subscribe the Page to fields: `messages`, `messaging_postbacks`.
+   (`feed`/comments paused: engagement scopes were rejected as Invalid
+   Scopes for this app — see docs/facebook-connect.md.)
 5. Check `https://<your-domain>/api/meta/health` — booleans only, no secrets.
 
 ## 4. Permissions + app review (before public customers)
 Request in App Review, with screencast of the real flow:
+- `pages_show_list` — list Pages the owner manages (connect picker)
 - `pages_messaging` — send/receive Messenger replies
 - `pages_manage_metadata` — webhook subscription management
-- `pages_read_engagement` — read Page comments
-- `pages_manage_engagement` — reply to / hide comments, private replies
+- NOT `pages_read_engagement`/`pages_manage_engagement`: rejected as
+  Invalid Scopes for this app/use case (2026-12-29); do not submit them
+  until Meta supports engagement access here.
 Until approved, only app admins/testers can message the Page through the app.
 Also set Privacy Policy URL (`/privacy`) and Data Deletion URL
 (`/data-deletion`); callback `/api/meta/data-deletion` verifies the signed
@@ -47,8 +50,10 @@ business name/contact/retention/model provider before submitting.
 - 24h window: standard replies outside Meta's window blocked
   (`window_expired`).
 - No Page token = `not_configured`, never a fake send.
-- Comments: keyword → private reply, spam words → hide, else public
-  auto-reply with AI disclosure.
+- Comments: automation code exists (keyword → private reply, spam →
+  hide, else public auto-reply) but is paused for connected Pages
+  without engagement scopes; failures are reported honestly, no fake
+  success or lead capture.
 - Conversation/message/ledger persist when DATABASE_URL is set; dedupe and
   batching timers are still process-local (queue worker pending). Do not
   sell to public customers before DB + model + App Review (docs/live-ready.md).

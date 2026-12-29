@@ -46,8 +46,11 @@ test("dialog requests minimum scopes only, no business/instagram", () => {
   assert.equal(u.searchParams.get("state"), "state123");
   assert.equal(u.searchParams.get("redirect_uri"), cfg.redirectUri);
   const scope = u.searchParams.get("scope")!;
-  assert.deepEqual(scope.split(","), [...OAUTH_SCOPES]);
-  assert.ok(!/business|instagram|publish|ads|email/.test(scope));
+  // Exact list: engagement scopes were rejected live as Invalid Scopes.
+  assert.deepEqual(scope.split(","),
+    ["pages_show_list", "pages_messaging", "pages_manage_metadata"]);
+  assert.deepEqual([...OAUTH_SCOPES], scope.split(","));
+  assert.ok(!/business|instagram|publish|ads|email|engagement/.test(scope));
 });
 
 test("state is hashed, expiring, single-use, tenant-bound", () => {
@@ -121,7 +124,8 @@ test("page list keeps only MANAGE pages; subscribe requires success", async () =
     async (_url: string, init?: { body?: string }) => { body = init?.body ?? "";
       return { ok: true, status: 200, json: async () => ({ success: true }) }; });
   assert.equal(sub.ok, true);
-  assert.ok(decodeURIComponent(body).includes("messages,messaging_postbacks,feed"));
+  assert.ok(decodeURIComponent(body).includes("subscribed_fields=messages,messaging_postbacks"));
+  assert.ok(!decodeURIComponent(body).includes("feed"));
   const fail = await subscribePage(cfg, { id: "1", name: "Mine", accessToken: "t1" },
     fakeFetch(() => ({ ok: true, status: 200, body: { success: false } })));
   assert.equal(fail.ok, false);

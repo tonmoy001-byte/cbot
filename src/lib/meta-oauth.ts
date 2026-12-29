@@ -24,10 +24,14 @@ export const OAUTH_SCOPES = [
   "pages_show_list",        // list Pages the owner manages (picker)
   "pages_messaging",        // receive/send Messenger replies
   "pages_manage_metadata",  // subscribe Page to webhook fields
-  "pages_read_engagement",  // read Page comments (feed webhook)
-  "pages_manage_engagement",// reply/hide/private-reply comments (existing automation)
 ] as const;
-export const WEBHOOK_FIELDS = ["messages", "messaging_postbacks", "feed"] as const;
+// NOT requested: pages_read_engagement / pages_manage_engagement. Live
+// Facebook Login rejected them as "Invalid Scopes" for this app/use case
+// (2026-12-29), which blocked the whole connect flow. Comment automation
+// therefore degrades honestly (see handleMetaEvent comment failure path and
+// Channels UI) until Meta supports + approves engagement scopes for this
+// app; only then re-add them here and to the feed webhook subscription.
+export const WEBHOOK_FIELDS = ["messages", "messaging_postbacks"] as const;
 export const STATE_TTL_MS = 10 * 60_000;
 export const SELECT_COOKIE = "cbot_fb_select";
 
