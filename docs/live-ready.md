@@ -61,7 +61,9 @@ App already exists (Unpublished), CYBER COVE connected, first reply proven.
    verify token = `META_WEBHOOK_VERIFY_TOKEN` env value, subscribe Page
    fields `messages`, `messaging_postbacks` (no `feed` until engagement scopes supported).
 3. App Review request (updated scope list): `pages_show_list`,
-   `pages_messaging`, `pages_manage_metadata` with screencast of
+   `pages_messaging`, `pages_manage_metadata`, `business_management`
+   (also add it to the Login-for-Business Configuration + app use case)
+   with screencast of
    real flow + AI disclosure. Do NOT submit `pages_read_engagement`/
    `pages_manage_engagement` — Meta rejected them as Invalid Scopes for
    this app (2026-12-29); comment automation stays paused until Meta
