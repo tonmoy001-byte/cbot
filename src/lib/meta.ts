@@ -1,6 +1,6 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
-import { seedBrain, type Brain } from "./catalog";
-import { applyPayload, flushBatch, outboundText, receiveMessage, seedEngine, type EngineState } from "./conversation";
+import { emptyBrain, type Brain } from "./catalog";
+import { applyPayload, flushBatch, outboundText, receiveMessage, emptyEngine, type EngineState } from "./conversation";
 import type { Outbound } from "./sequence";
 import { downloadAttachment, processPhoto, processVoice, type MediaAdapters, type MediaConfig } from "./media";
 import { commentAction, commentLeadRecord, type PostCommentRule, type PostRuleStore } from "./gaps";
@@ -253,7 +253,7 @@ export type HandlerResult = { engine: EngineState; action: string; send?: SendRe
 
 export async function handleMetaEvent(ev: MetaEvent, deps: HandlerDeps): Promise<HandlerResult> {
   const now = deps.now ?? Date.now();
-  const brain = deps.brain ?? seedBrain;
+  const brain = deps.brain ?? emptyBrain;
   // Wrong-page guard: an event for another Page is never processed here.
   const expected = deps.expectedPageId ?? deps.channel?.pageId;
   if (expected && ev.pageId && ev.pageId !== expected)
@@ -293,7 +293,7 @@ export async function handleMetaEvent(ev: MetaEvent, deps: HandlerDeps): Promise
   let engine = deps.engine;
   if (!engine.conversations.some((c) => c.id === convId)) {
     engine = { ...engine, conversations: [...engine.conversations, {
-      id: convId, customer: `Messenger customer ${psid.slice(-4)}`, channel: "Messenger (simulated)",
+      id: convId, customer: `Messenger customer ${psid.slice(-4)}`, channel: "Messenger",
       mode: "ai", status: "open", unread: 0, messages: [], pendingIds: [], batchDueAt: null, autoRevertAt: null,
     }] };
   }
@@ -378,7 +378,7 @@ export async function handleMetaEvent(ev: MetaEvent, deps: HandlerDeps): Promise
 /** Process-lifetime server store (until DB phase). Explicitly not durable. */
 export const serverStore: { engine: EngineState; dedupe: Dedupe; timers: Map<string, ReturnType<typeof setTimeout>>;
   channelStore: ChannelStore; postRules: PostRuleStore; leads: LeadRecord[] } = {
-  engine: seedEngine(), dedupe: new Dedupe(), timers: new Map(),
+  engine: emptyEngine(), dedupe: new Dedupe(), timers: new Map(),
   channelStore: {}, postRules: {}, leads: [],
 };
 

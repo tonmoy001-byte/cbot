@@ -1,11 +1,11 @@
 import { adjustStock, answer, bdt, findDelivery, findProduct, quote, recordUnknown, renderSavedReply, suggestSavedReply, type Brain, type UnknownRecord } from "./catalog";
-import { categoryProducts, detailsLine, normalizeWelcome, orderPagePath, parsePayload, productCard, productCards, receiptCard, resolveWelcome, seedWelcome, shortProductLine, type Outbound, type WelcomeConfig } from "./sequence";
+import { categoryProducts, detailsLine, normalizeWelcome, orderPagePath, parsePayload, productCard, productCards, receiptCard, resolveWelcome, defaultWelcome, shortProductLine, type Outbound, type WelcomeConfig } from "./sequence";
 
 export type Mode = "ai" | "human";
 export type ConvStatus = "needs-you" | "open" | "done";
 export type Message = { id: string; from: "customer" | "cbot" | "human" | "system"; text: string; at: number; meta?: string; outbound?: Outbound };
 export type Conversation = {
-  id: string; customer: string; channel: "Messenger (simulated)";
+  id: string; customer: string; channel: string;
   mode: Mode; status: ConvStatus; unread: number; messages: Message[];
   pendingIds: string[]; batchDueAt: number | null; autoRevertAt: number | null; handoverReason?: string;
   unknownCount?: number; welcomeSentAt?: number | null;
@@ -37,20 +37,21 @@ const id = (p: string) => `${p}${++seq}`;
 const feed = (s: EngineState, kind: FeedItem["kind"], text: string, at: number) =>
   ({ ...s, feed: [{ id: id("f"), kind, text, at }, ...s.feed].slice(0, 60) });
 
-export function seedEngine(now = Date.now()): EngineState {
+/** Test fixture only — never used as runtime/app data. */
+export function fixtureEngine(now = Date.now()): EngineState {
   return {
-    credits: 50, welcome: seedWelcome, unknowns: [], autoSuggest: true, assistantStopped: false, trialDaysLeft: 7, topups: [], lowBalanceThreshold: 20, lowBalanceAlerted: false, trialEndsAt: now + 7 * 86400_000, hasPaidTopup: false, addonInterest: [],
+    credits: 50, welcome: defaultWelcome, unknowns: [], autoSuggest: true, assistantStopped: false, trialDaysLeft: 7, topups: [], lowBalanceThreshold: 20, lowBalanceAlerted: false, trialEndsAt: now + 7 * 86400_000, hasPaidTopup: false, addonInterest: [],
     conversations: [
-      { id: "c1", customer: "Rahim (demo customer)", channel: "Messenger (simulated)", mode: "ai", status: "open", unread: 1,
+      { id: "c1", customer: "Rahim (demo customer)", channel: "Messenger", mode: "ai", status: "open", unread: 1,
         messages: [{ id: "m1", from: "customer", text: "Assalamu alaikum, earbuds dam koto?", at: now - 60_000 }],
         pendingIds: [], batchDueAt: null, autoRevertAt: null, welcomeSentAt: now - 86400_000 },
-      { id: "c2", customer: "Fatema (demo customer)", channel: "Messenger (simulated)", mode: "human", status: "needs-you", unread: 0,
+      { id: "c2", customer: "Fatema (demo customer)", channel: "Messenger", mode: "human", status: "needs-you", unread: 0,
         messages: [
           { id: "m2", from: "customer", text: "iPhone price koto?", at: now - 3600_000 },
           { id: "m3", from: "system", text: "Handover: unknown product — human mode. Auto-revert scheduled.", at: now - 3590_000 },
         ],
         pendingIds: [], batchDueAt: null, autoRevertAt: now + 30 * 60_000, handoverReason: "unknown product", welcomeSentAt: now - 86400_000 },
-      { id: "c3", customer: "Karim (demo customer)", channel: "Messenger (simulated)", mode: "ai", status: "done", unread: 0,
+      { id: "c3", customer: "Karim (demo customer)", channel: "Messenger", mode: "ai", status: "done", unread: 0,
         messages: [
           { id: "m4", from: "customer", text: "delivery time koto?", at: now - 7200_000 },
           { id: "m5", from: "cbot", text: "Saved reply (free): Dhaka delivery usually 1–2 working days, outside Dhaka 2–4 working days. Demo policy.", at: now - 7190_000, meta: "saved-reply · credit 0" },
@@ -60,6 +61,14 @@ export function seedEngine(now = Date.now()): EngineState {
     orders: [], ledger: [],
     feed: [{ id: "f0", kind: "activity", text: "Phase 2 simulated inbox ready. No real Messenger connected.", at: now }],
   };
+}
+
+
+/** Runtime default: empty inbox, zero credits until DB account loads. */
+export function emptyEngine(now = Date.now()): EngineState {
+  return { credits: 0, welcome: defaultWelcome, unknowns: [], autoSuggest: true, assistantStopped: false,
+    trialDaysLeft: 0, topups: [], lowBalanceThreshold: 20, lowBalanceAlerted: false, trialEndsAt: now,
+    hasPaidTopup: false, addonInterest: [], conversations: [], orders: [], ledger: [], feed: [] };
 }
 
 const patchConv = (s: EngineState, convId: string, fn: (c: Conversation) => Conversation): EngineState =>
@@ -73,7 +82,7 @@ export function receiveMessage(s: EngineState, convId: string, text: string, now
     messages: [...c.messages, { id: mid, from: "customer", text, at: now }],
     pendingIds: [...c.pendingIds, mid], batchDueAt: now + BATCH_MS,
   }));
-  next = feed(next, "activity", `Message received (simulated), batching 15s: “${text.slice(0, 60)}”`, now);
+  next = feed(next, "activity", `Message received, batching 15s: “${text.slice(0, 60)}”`, now);
   return next;
 }
 
@@ -88,7 +97,7 @@ const outboundMessage = (o: Outbound, at: number): Message =>
 /** First-message welcome, once per customer. Free; returns state unchanged if already sent/off. */
 export function maybeWelcome(s: EngineState, brain: Brain, convId: string, now = Date.now(), origin?: string): EngineState {
   const conv = s.conversations.find((c) => c.id === convId);
-  const config = normalizeWelcome(s.welcome ?? seedWelcome);
+  const config = normalizeWelcome(s.welcome ?? defaultWelcome);
   if (!conv || conv.welcomeSentAt || !config.enabled || s.assistantStopped) return s;
   const steps = resolveWelcome(config, brain, origin);
   if (!steps.length) return s;
@@ -125,9 +134,9 @@ export function applyPayload(s: EngineState, brain: Brain, convId: string, rawPa
   }
   return patchConv(s, convId, (c) => ({ ...c, status: "open", messages: [...c.messages, ...outs.map((o) => outboundMessage(o, now))] }));
 }
-export function newCustomerConversation(s: EngineState, name = "New customer (demo)"): { state: EngineState; id: string } {
+export function newCustomerConversation(s: EngineState, name = "New customer"): { state: EngineState; id: string } {
   const convId = id("c-new-");
-  return { id: convId, state: { ...s, conversations: [{ id: convId, customer: name, channel: "Messenger (simulated)", mode: "ai", status: "open", unread: 0, messages: [], pendingIds: [], batchDueAt: null, autoRevertAt: null, welcomeSentAt: null }, ...s.conversations] } };
+  return { id: convId, state: { ...s, conversations: [{ id: convId, customer: name, channel: "Messenger", mode: "ai", status: "open", unread: 0, messages: [], pendingIds: [], batchDueAt: null, autoRevertAt: null, welcomeSentAt: null }, ...s.conversations] } };
 }
 
 /** Flush one conversation batch: saved reply free, AI charged once, failed/stopped/human = no AI charge. */
@@ -141,7 +150,7 @@ export function flushBatch(s: EngineState, brain: Brain, convId: string, now = D
 
   if (s.assistantStopped) {
     let next = clear(s, { status: "needs-you" });
-    next = patchConv(next, convId, (c) => ({ ...c, messages: [...c.messages, { id: id("m"), from: "system", text: "Assistant stopped (trial/credit state, demo toggle). No reply sent, no credit charged.", at: now }] }));
+    next = patchConv(next, convId, (c) => ({ ...c, messages: [...c.messages, { id: id("m"), from: "system", text: "Assistant stopped (trial/credit state). No reply sent, no credit charged.", at: now }] }));
     return feed(next, "notification", "Assistant stopped: message waiting, no reply, no charge.", now);
   }
   // Legacy bug: simple no-match used to lock human mode and silence later
@@ -167,15 +176,15 @@ export function flushBatch(s: EngineState, brain: Brain, convId: string, now = D
   }
   if (opts.failAi && r.source !== "saved-reply" && r.source !== "clarify") {
     let next = clear(s, { status: "needs-you" });
-    next = { ...next, ledger: [{ id: id("l"), type: "failed-ai", credits: 0, balanceAfter: next.credits, note: "AI job failed (simulated) — not charged", at: now }, ...next.ledger] };
-    next = patchConv(next, convId, (c) => ({ ...c, messages: [...c.messages, { id: id("m"), from: "system", text: "AI job failed (simulated). No credit charged. Human notified.", at: now }] }));
-    return feed(next, "notification", "AI job failed (simulated), 0 credit charged.", now);
+    next = { ...next, ledger: [{ id: id("l"), type: "failed-ai", credits: 0, balanceAfter: next.credits, note: "AI job failed — not charged", at: now }, ...next.ledger] };
+    next = patchConv(next, convId, (c) => ({ ...c, messages: [...c.messages, { id: id("m"), from: "system", text: "AI job failed. No credit charged. Human notified.", at: now }] }));
+    return feed(next, "notification", "AI job failed, 0 credit charged.", now);
   }
   const charge = r.source === "saved-reply" || r.source === "clarify" ? 0 : AI_REPLY_CREDIT;
   if (charge > 0 && s.credits < charge) {
     let next = clear(s, { status: "needs-you" });
-    next = patchConv(next, convId, (c) => ({ ...c, messages: [...c.messages, { id: id("m"), from: "system", text: "No credits left (demo). Assistant cannot reply. No charge.", at: now }] }));
-    return feed(next, "notification", "Out of credits (demo): no reply, no charge.", now);
+    next = patchConv(next, convId, (c) => ({ ...c, messages: [...c.messages, { id: id("m"), from: "system", text: "No credits left. Assistant cannot reply. No charge.", at: now }] }));
+    return feed(next, "notification", "Out of credits: no reply, no charge.", now);
   }
   let next: EngineState = { ...s, credits: s.credits - charge };
   next = { ...next, ledger: [{ id: id("l"), type: r.source === "saved-reply" ? "saved-reply" : r.source === "clarify" ? "clarify" : r.source === "handover" ? "handover" : "ai-reply", credits: charge, balanceAfter: next.credits, note: `${pending.length} message(s) batched → 1 reply (${r.source})`, at: now }, ...next.ledger] };
@@ -183,7 +192,7 @@ export function flushBatch(s: EngineState, brain: Brain, convId: string, now = D
   next = clear(next, isHandover
     ? { mode: "human", status: "needs-you", autoRevertAt: now + 30 * 60_000, handoverReason: r.facts.join(", "), unknownCount: 0 }
     : { mode: "ai", status: "open", autoRevertAt: null, handoverReason: undefined, unknownCount });
-  next = patchConv(next, convId, (c) => ({ ...c, messages: [...c.messages, { id: id("m"), from: "cbot", text: r.text, at: now, meta: `${r.source} · ${r.lang} · credit ${charge} · AI disclosed (demo)` }] }));
+  next = patchConv(next, convId, (c) => ({ ...c, messages: [...c.messages, { id: id("m"), from: "cbot", text: r.text, at: now, meta: `${r.source} · ${r.lang} · credit ${charge} · AI disclosed` }] }));
   if (r.source === "clarify") {
     const withUnknown = recordUnknown({ ...brain, unknowns: next.unknowns ?? brain.unknowns ?? [] }, joined, now);
     next = { ...next, unknowns: withUnknown.unknowns };
@@ -239,7 +248,7 @@ export function applyAutoSuggest(s: EngineState, brain: Brain, convId: string, n
 }
 export function humanReply(s: EngineState, convId: string, text: string, now = Date.now()): EngineState {
   const next = patchConv(s, convId, (c) => ({ ...c, unread: 0, messages: [...c.messages, { id: id("m"), from: "human", text, at: now }] }));
-  return feed(next, "activity", "Human reply sent (simulated).", now);
+  return feed(next, "activity", "Human reply sent.", now);
 }
 export function setMode(s: EngineState, convId: string, mode: Mode, now = Date.now(), revertMinutes = 30): EngineState {
   const next = patchConv(s, convId, (c) => ({ ...c, mode, status: mode === "human" ? "needs-you" : "open", autoRevertAt: mode === "human" ? now + revertMinutes * 60_000 : null, handoverReason: mode === "human" ? "manual takeover" : undefined }));
@@ -284,10 +293,10 @@ export function createOrder(s: EngineState, brain: Brain, input: OrderInput, now
   };
   order.statusPath = `/order/status/${order.id}`;
   let next: EngineState = { ...s, orders: [order, ...s.orders] };
-  next = patchConv(next, input.conversationId, (c) => ({ ...c, messages: [...c.messages, { id: id("m"), from: "cbot", text: `Order received (demo, COD): ${order.id} — ${product.name} × ${input.qty}, subtotal ${bdt(q.subtotal)}, delivery ${q.delivery === null ? "zone unset — charge later" : q.delivery === 0 ? "free" : bdt(q.delivery)}, discount ${bdt(q.discount)} (cap ${bdt(q.cap)}), total ${bdt(order.total)}. Human will confirm.`, at: now, meta: "order receipt · demo" }] }));
+  next = patchConv(next, input.conversationId, (c) => ({ ...c, messages: [...c.messages, { id: id("m"), from: "cbot", text: `Order received (COD): ${order.id} — ${product.name} × ${input.qty}, subtotal ${bdt(q.subtotal)}, delivery ${q.delivery === null ? "zone unset — charge later" : q.delivery === 0 ? "free" : bdt(q.delivery)}, discount ${bdt(q.discount)} (cap ${bdt(q.cap)}), total ${bdt(order.total)}. Human will confirm.`, at: now, meta: "order receipt" }] }));
   const receipt: Outbound = { kind: "cards", cards: [receiptCard(order, order.statusPath, input.origin)], free: true, source: "receipt-card" };
   next = patchConv(next, input.conversationId, (c) => ({ ...c, messages: [...c.messages, outboundMessage(receipt, now)] }));
-  next = feed(next, "notification", `New order ${order.id}: ${bdt(order.total)} COD (demo).`, now);
+  next = feed(next, "notification", `New order ${order.id}: ${bdt(order.total)} COD.`, now);
   return { state: next, order };
 }
 export function setOrderStatus(s: EngineState, orderId: string, status: Order["status"], now = Date.now(), brain?: Brain): EngineState {
@@ -295,5 +304,5 @@ export function setOrderStatus(s: EngineState, orderId: string, status: Order["s
   if (brain && prev && status === "cancelled" && prev.status !== "cancelled" && prev.productId)
     adjustStock(brain, [{ productId: prev.productId, variant: prev.variant, qty: prev.qty }], 1); // restore stock
   const next = { ...s, orders: s.orders.map((o) => (o.id === orderId ? { ...o, status } : o)) };
-  return feed(next, "activity", `Order ${orderId} → ${status} (demo).`, now);
+  return feed(next, "activity", `Order ${orderId} → ${status}.`, now);
 }

@@ -248,12 +248,14 @@ model Product {
   category Category? @relation(fields:[categoryId],references:[id])
   @@unique([workspaceId,sku])
   costBdt Int?
+  meta Json?
 }
 model KnowledgeEntry {
   id String @id @default(cuid())
   workspaceId String
   question String
   answer String
+  meta Json?
   workspace Workspace @relation(fields:[workspaceId],references:[id],onDelete:Cascade)
   updatedAt DateTime @updatedAt
   @@index([workspaceId])
@@ -264,6 +266,7 @@ model SavedReply {
   trigger String
   shortcut String?
   answer String
+  meta Json?
   workspace Workspace @relation(fields:[workspaceId],references:[id],onDelete:Cascade)
   updatedAt DateTime @updatedAt
   @@index([workspaceId])
@@ -274,6 +277,7 @@ model DeliveryRule {
   zone String
   chargeBdt Int
   freeAboveBdt Int?
+  meta Json?
   workspace Workspace @relation(fields:[workspaceId],references:[id],onDelete:Cascade)
   @@unique([workspaceId,zone])
 }
@@ -283,6 +287,7 @@ model Offer {
   code String
   maxDiscountBdt Int
   active Boolean @default(true)
+  meta Json?
   workspace Workspace @relation(fields:[workspaceId],references:[id],onDelete:Cascade)
   @@unique([workspaceId,code])
 }

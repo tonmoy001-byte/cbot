@@ -1,9 +1,9 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { bdt, productSlug, seedBrain, type Brain } from "@/lib/catalog";
+import { bdt, productSlug, emptyBrain, type Brain } from "@/lib/catalog";
 import {
   AI_DISCLOSURE, WIDGET_DAILY_LIMIT, addToCart, calendarByDay, captureLead, cartTotals, searchProducts,
-  createSocialPost, dhakaDayKey, seedSocialPosts, shopSummary, widgetEmbedSnippet,
+  createSocialPost, dhakaDayKey, emptySocialPosts, shopSummary, widgetEmbedSnippet,
   type CartItem, type SocialPlatform, type SocialPost, type WidgetMessage,
 } from "@/lib/surfaces";
 
@@ -19,7 +19,7 @@ function visitorId() {
     let v = localStorage.getItem("cbot-visitor-id");
     if (!v) { v = `visitor-${Math.random().toString(36).slice(2, 10)}`; localStorage.setItem("cbot-visitor-id", v); }
     return v;
-  } catch { return "visitor-demo"; }
+  } catch { return "visitor-anonymous"; }
 }
 
 export function WidgetChat() {
@@ -28,6 +28,7 @@ export function WidgetChat() {
   const [remaining, setRemaining] = useState<number | null>(null);
   const [error, setError] = useState("");
   const [voiceNote, setVoiceNote] = useState("");
+  const [shopName, setShopName] = useState("Shop");
   const cursor = useRef(0);
   const vid = useRef("");
 
@@ -45,6 +46,7 @@ export function WidgetChat() {
   }, []);
 
   useEffect(() => {
+    fetch("/api/orders?brain=1").then((r) => r.json()).then((d) => { if (d.brain?.shop?.name) setShopName(d.brain.shop.name); }).catch(() => {});
     vid.current = visitorId();
     poll();
     const t = setInterval(poll, 4000); // cursor polling, no websocket needed
@@ -67,12 +69,12 @@ export function WidgetChat() {
 
   return <div className="mx-auto flex min-h-screen w-full max-w-xl flex-col p-4">
     <header className="rounded-3xl border border-line bg-card p-4">
-      <p className="text-xl font-black">Demo Gadget House <span className="text-signal">· cbot</span></p>
+      <p className="text-xl font-black">{shopName} <span className="text-signal">· cbot</span></p>
       <p className="mt-1 text-sm text-muted">{AI_DISCLOSURE}</p>
-      <p className="mt-1 text-xs text-muted">Website chat demo · limit {WIDGET_DAILY_LIMIT} messages/visitor/day{remaining !== null ? ` · ${remaining} left today` : ""} · replies grounded in demo catalog</p>
+      <p className="mt-1 text-xs text-muted">Website chat · limit {WIDGET_DAILY_LIMIT} messages/visitor/day{remaining !== null ? ` · ${remaining} left today` : ""} · replies grounded in the shop catalog</p>
     </header>
     <div className="mt-3 flex-1 space-y-2 overflow-y-auto rounded-3xl border border-line bg-card p-4" aria-live="polite">
-      {messages.length === 0 && <p className="text-sm text-muted">Ask about a product — e.g. “earbuds dam koto?” or “delivery time”. Type “human” for handover.</p>}
+      {messages.length === 0 && <p className="text-sm text-muted">Ask about a product price, stock or delivery time. Type “human” for handover.</p>}
       {messages.map((m) => <div key={m.seq} className={m.from === "visitor" ? "flex justify-end" : "flex justify-start"}>
         <div className="max-w-[92%]">
           <p className={`whitespace-pre-wrap rounded-2xl px-3 py-2 text-sm ${m.from === "visitor" ? "bg-moss text-white" : "bg-paper"}`}>{m.text}</p>
@@ -102,8 +104,8 @@ export function WidgetChat() {
   </div>;
 }
 
-export function ShopPage({ initialBrain = seedBrain }: { initialBrain?: Brain }) {
-  const [brain, setBrain] = useState<Brain>(initialBrain);
+export function ShopPage({ initialBrain = emptyBrain }: { initialBrain?: Brain }) {
+  const [brain] = useState<Brain>(initialBrain);
   const [cart, setCart] = useState<CartItem[]>([]);
   const [zone, setZone] = useState("");
   const [discount, setDiscount] = useState(0);
@@ -117,34 +119,31 @@ export function ShopPage({ initialBrain = seedBrain }: { initialBrain?: Brain })
   const totals = cartTotals(cart, brain, zone, discount, offerCode || undefined);
   const products = searchProducts(brain, query, category);
   const open = brain.shop?.open !== false;
-  const saveBrain = (b: Brain) => { setBrain(b);
-    fetch("/api/orders", { method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "brain", brain: b }) }).catch(() => {}); };
   const checkout = async () => {
     const r = await fetch("/api/orders", { method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ items: cart, zone, ...customer, discountReq: discount, offerCode: offerCode || undefined, source: "Website" }) });
     const data = await r.json().catch(() => ({}));
     if (!r.ok) { setMsg(data.error ?? "Checkout failed."); return; }
     setTracking(data.trackingPath ?? data.statusPath ?? "");
-    setMsg(`Order ${data.order.id} — Pending Website, total ${bdt(data.order.total)} COD${data.order.delivery === null ? " (delivery charge later)" : ""}. Team queue te geche (demo), human confirm korben. Nothing charged.`);
+    setMsg(`Order ${data.order.id} — Pending Website, total ${bdt(data.order.total)} COD${data.order.delivery === null ? " (delivery charge later)" : ""}. Dashboard e order geche, human confirm korben. Nothing charged.`);
     setCart([]);
   };
-  const lead = (kind: "abandoned-cart" | "stock-notify", productId?: string) => {
+  const lead = async (kind: "abandoned-cart" | "stock-notify", productId?: string) => {
     const r = captureLead(brain, { kind, phone: leadPhone || customer.phone, productId, cart });
     if (r.error) { setMsg(r.error); return; }
-    saveBrain(r.brain); setMsg(r.duplicate ? "Already captured (demo) — no message sent." : "Captured (demo) — restock/abandoned follow-up queue, no message sent yet.");
+    const res = await fetch("/api/leads", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ kind, phone: leadPhone || customer.phone, productId, amountBdt: totals.total }) }).catch(() => null);
+    setMsg(res?.ok ? "Saved — no message sent yet." : "Could not save. Check phone number and try again.");
   };
 
   return <div className="mx-auto w-full max-w-5xl p-4 sm:p-8">
     <header className="flex flex-wrap items-end justify-between gap-3">
       <div>
-        <p className="text-sm font-semibold text-muted">Shop website · demo · /shop · {brain.shop?.slug}</p>
-        <h1 className="text-3xl font-black">{brain.shop?.name ?? "Demo Gadget House"}</h1>
-        <p className="mt-1 text-sm text-muted">Sample catalog, prices from the same brain the AI uses. Cash on Delivery only — online payment not connected.</p>
+        <p className="text-sm font-semibold text-muted">Shop · /shop{brain.shop?.slug ? ` · ${brain.shop.slug}` : ""}</p>
+        <h1 className="text-3xl font-black">{brain.shop?.name || "Shop"}</h1>
+        <p className="mt-1 text-sm text-muted">Prices from the same catalog the AI uses. Cash on Delivery only — online payment not connected.</p>
       </div>
       <span className="flex gap-2">
-        <button className={ghost} onClick={() => saveBrain({ ...brain, shop: { open: !open, slug: brain.shop?.slug ?? "demo-gadget-house", name: brain.shop?.name ?? "Demo Gadget House" } })}>
-          {open ? "Close shop (demo toggle)" : "Open shop"}</button>
         <a className={ghost} href="/widget">Chat with AI assistant</a>
       </span>
     </header>
@@ -191,9 +190,9 @@ export function ShopPage({ initialBrain = seedBrain }: { initialBrain?: Brain })
           <span>{l.product.name}{l.variant ? ` (${l.variant})` : ""} × {l.qty}</span><b>{bdt(l.lineTotal)}</b></li>)}</ul>}
       <div className="mt-3 grid gap-2 sm:grid-cols-4">
         <select className={input} value={zone} onChange={(e) => setZone(e.target.value)} aria-label="Delivery zone">
-          <option value="">Zone unset — charge later</option><option>Dhaka</option><option>Outside Dhaka</option>
+          <option value="">Zone unset — charge later</option>{brain.delivery.map((d) => <option key={d.id}>{d.zone}</option>)}
         </select>
-        <input className={input} placeholder="Offer code e.g. WELCOME" value={offerCode} onChange={(e) => setOfferCode(e.target.value)} aria-label="Offer code" />
+        <input className={input} placeholder="Offer code (optional)" value={offerCode} onChange={(e) => setOfferCode(e.target.value)} aria-label="Offer code" />
         <input className={input} type="number" min={0} value={discount} aria-label="Requested discount"
           onChange={(e) => setDiscount(Number(e.target.value) || 0)} placeholder="Discount ask (৳)" />
         <p className="rounded-xl bg-paper px-3 py-2 text-sm">{shopSummary(totals)}
@@ -222,13 +221,13 @@ export function WebsitePage() {
   useEffect(() => { setOrigin(window.location.origin);
     fetch("/api/orders?brain=1").then((r) => r.json()).then((d) => setDomains((d.brain?.widget?.allowedDomains ?? []).join(", "))).catch(() => {}); }, []);
   return <div className="mt-6 min-w-0 space-y-4">
-    <Note>Phase 7 surfaces, demo-labelled. Website widget answers from the catalog with <b>AI disclosure</b>, {WIDGET_DAILY_LIMIT} messages/visitor/day, cursor polling. Shop is COD demo; online payment stays gated (Phase 5).</Note>
+    <Note>Website surfaces. Website widget answers from the catalog with <b>AI disclosure</b>, {WIDGET_DAILY_LIMIT} messages/visitor/day, cursor polling. Shop is COD; online payment stays gated (Phase 5).</Note>
     <section className={card}>
       <h2 className="text-xl font-bold">Website chat widget</h2>
       <p className="mt-1 text-sm text-muted">Paste this embed script on the shop website. It opens <code>/widget</code> in a panel; voice button stays disabled until an STT provider key is set.</p>
       <pre className="mt-3 overflow-x-auto rounded-2xl bg-paper p-3 text-xs">{widgetEmbedSnippet(origin)}</pre>
       <h3 className="mt-5 font-bold">Widget domain allowlist</h3>
-      <p className="mt-1 text-sm text-muted">Empty = demo open. Set domains to enforce — other origins get 403. Widget AI replies debit 1 credit (saved/clarify free), ledger server-side.</p>
+      <p className="mt-1 text-sm text-muted">Empty = open. Set domains to enforce — other origins get 403. Widget AI replies debit 1 credit (saved/clarify free), ledger server-side.</p>
       <div className="mt-2 flex flex-wrap gap-2">
         <input className={`${input} max-w-md`} placeholder="shop.example, www.shop.example" value={domains} onChange={(e) => setDomains(e.target.value)} aria-label="Allowed widget domains" />
         <button className={btn} onClick={async () => {
@@ -241,8 +240,8 @@ export function WebsitePage() {
       </div>
       {domainMsg && <p className="mt-2 text-sm" role="status">{domainMsg}</p>}
       <div className="mt-3 flex flex-wrap gap-2">
-        <a className={btn} href="/widget">Open widget demo</a>
-        <a className={ghost} href="/shop">Open shop demo</a>
+        <a className={btn} href="/widget">Open widget</a>
+        <a className={ghost} href="/shop">Open shop</a>
         <a className={ghost} href="/api/surfaces/health">Surfaces health (JSON)</a>
       </div>
     </section>
@@ -258,7 +257,7 @@ export function WebsitePage() {
 }
 
 export function SocialPage() {
-  const [posts, setPosts] = useState<SocialPost[]>(() => seedSocialPosts());
+  const [posts, setPosts] = useState<SocialPost[]>(() => emptySocialPosts());
   const [mounted, setMounted] = useState(false);
   const [text, setText] = useState("");
   const [platforms, setPlatforms] = useState<SocialPlatform[]>(["facebook", "instagram"]);
@@ -289,7 +288,7 @@ export function SocialPage() {
           const at = when ? new Date(when).getTime() : Date.now() + 3600_000;
           const r = createSocialPost(text, platforms, at);
           if (r.error) { setMsg(r.error); return; }
-          save([r.post!, ...posts]); setText(""); setMsg(`Scheduled for ${new Date(at).toLocaleString()} (demo). Publishing stays gated until accounts are connected.`);
+          save([r.post!, ...posts]); setText(""); setMsg(`Scheduled for ${new Date(at).toLocaleString()} Publishing stays gated until accounts are connected.`);
         }}>Schedule post</button>
         <button className={ghost} onClick={async () => {
           const r = await fetch("/api/surfaces/health").then((x) => x.json()).catch(() => null);

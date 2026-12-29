@@ -56,7 +56,7 @@ export function setLeadPageSwitchGrowth(s: GrowthState, pageId: string, enabled:
     `Lead capture for page ${pageId} ${enabled ? "ON" : "OFF (default)"} (demo).`);
 }
 
-export function seedGrowth(now = Date.now()): GrowthState {
+export function fixtureGrowth(now = Date.now()): GrowthState {
   return {
     customers: [
       { id: "cu1", name: "Rahim (demo)", phone: "01700000001", lastCustomerAt: now - 1 * 3600_000, optedOut: false, tags: ["lead"], totalOrders: 0, totalSpentBdt: 0 },

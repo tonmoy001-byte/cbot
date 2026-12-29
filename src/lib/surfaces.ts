@@ -1,7 +1,7 @@
 // Phase 7 surfaces: website widget, shop, social scheduler, IG/WhatsApp/TikTok.
 // Credential-gated, fail-closed. Nothing real is sent or published without keys.
 import { answer, bdt, cappedDiscount, findDelivery, findProduct, isLive, searchProducts, type Brain, type LeadCapture } from "./catalog";
-import { productCard, resolveWelcome, seedWelcome, type Outbound } from "./sequence";
+import { productCard, resolveWelcome, defaultWelcome, type Outbound } from "./sequence";
 import { createPublicOrder, orderStore, type OrderStore } from "./orders";
 export { searchProducts };
 
@@ -55,7 +55,7 @@ export function postWidgetMessage(
   const matched = findProduct(clean, brain);
   const cards: Outbound[] = matched && a.source === "mock-ai"
     ? [{ kind: "cards", cards: [productCard(matched, opts.origin)], free: true, source: "product-card" }] : [];
-  const sequence = [...(firstForVisitor ? resolveWelcome(seedWelcome, brain, opts.origin) : []), ...cards];
+  const sequence = [...(firstForVisitor ? resolveWelcome(defaultWelcome, brain, opts.origin) : []), ...cards];
   const welcomeText = sequence?.map((o) => o.kind === "cards"
     ? o.cards.map((c) => `${c.title} — ${c.subtitle}`).join("\n")
     : o.kind === "media" ? (o.caption ?? o.url) : o.text).join("\n");
@@ -87,7 +87,7 @@ export const widgetVoiceStatus = (env: Record<string, string | undefined> = proc
 });
 
 export const widgetEmbedSnippet = (origin = "https://your-domain.example") =>
-  `<script src="${origin}/cbot-widget.js" data-shop="demo" async></script>`;
+  `<script src="${origin}/cbot-widget.js" data-shop="cbot" async></script>`;
 
 // ---------- Shop website (demo, COD, payment gated) ----------
 export type CartItem = { productId: string; qty: number; variant?: string };
@@ -315,7 +315,9 @@ export async function replyTikTokComment(c: SurfacesConfig, videoId: string, com
   } catch (e) { return { ok: false, status: "network_error", detail: String(e) }; }
 }
 
-export const seedSocialPosts = (now = Date.now()): SocialPost[] => [
+export const emptySocialPosts = (): SocialPost[] => [];
+/** Test fixture only. */
+export const fixtureSocialPosts = (now = Date.now()): SocialPost[] => [
   { id: "SP-DEMO-1", text: "Demo post: new earbuds stock arrived (sample, not published).", platforms: ["facebook", "instagram"], scheduledAt: now + 86400_000, status: "scheduled", results: [], createdAt: now },
   { id: "SP-DEMO-2", text: "Demo TikTok caption: unboxing (sample, not published).", platforms: ["tiktok"], scheduledAt: now + 2 * 86400_000, status: "scheduled", results: [], createdAt: now },
 ];

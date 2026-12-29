@@ -8,6 +8,6 @@ export async function GET() {
   return NextResponse.json({
     ...surfacesHealth(getSurfacesConfig()),
     widget: { dailyLimitPerVisitor: WIDGET_DAILY_LIMIT, voice: widgetVoiceStatus() },
-    shop: { status: "demo", payment: "COD only — online payment gated (Phase 5)" },
+    shop: { status: "live", payment: "COD only — online payment gated" },
   });
 }

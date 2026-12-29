@@ -1066,7 +1066,7 @@ export type Ops2State = {
   copilotProposals: CopilotProposal[];
   followupsEnabled?: boolean; broadcastsEnabled?: boolean; leadPages?: LeadPageSwitch[];
 };
-export function seedOps2(now = Date.now()): Ops2State {
+export function fixtureOps2(now = Date.now()): Ops2State {
   let s: Ops2State = { seq: 100, team: [], notifications: [], courierOrders: [], courierSelection: [],
     exportBatches: [], interests: [], broadcasts: [], leads: [], bookings: [], knowledge: [],
     announcements: [], feedback: [], copilotProposals: [],

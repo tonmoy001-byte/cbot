@@ -1,30 +1,49 @@
 import { NextResponse } from "next/server";
-import { acceptInvite, registerInvite, type InviteStore } from "@/lib/complete";
-export const dynamic = "force-dynamic";
-// Demo invite registry (in-memory until DB phase): only token hashes are kept,
-// the plain token is returned once at creation and never stored or logged.
-const g = globalThis as unknown as { __cbotInvites?: InviteStore };
-const store = () => (g.__cbotInvites ??= []);
+import type { Prisma } from "@prisma/client";
+import { randomBytes } from "node:crypto";
+import { prisma } from "@/lib/db";
+import { sessionTokenFromCookie } from "@/lib/auth";
+import { requireRole, sessionUser } from "@/lib/repo";
+import { readJson } from "@/lib/http-guard";
+import { sha256 } from "@/lib/complete";
 
-/** Create an invite (owner action in demo). Token shown once in this response. */
+export const dynamic = "force-dynamic";
+
+/** Team invites stored in DB (token hashed, shown once). Create = ADMIN+. */
 export async function POST(req: Request) {
-  const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
+  const db = prisma();
+  if (!db) return NextResponse.json({ error: "not_configured" }, { status: 503 });
+  const body = await readJson(req, 16_000);
+  if (!body) return NextResponse.json({ error: "invalid_body" }, { status: 400 });
   if (body.action === "create") {
+    const user = await sessionUser(sessionTokenFromCookie(req.headers.get("cookie"))).catch(() => null);
+    if (!user || !requireRole(user, "ADMIN"))
+      return NextResponse.json({ error: "unauthorized", detail: "Login with ADMIN role required." }, { status: 401 });
     const email = String(body.email ?? "").trim().toLowerCase();
     const group = String(body.group ?? "support").slice(0, 60);
     if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email))
       return NextResponse.json({ error: "valid email required" }, { status: 400 });
-    const r = registerInvite(store(), email, group);
-    g.__cbotInvites = r.store;
-    return NextResponse.json({ email, group, token: r.token, delivery: r.delivery,
-      note: "Token shown once — share it securely. Email delivery is gated; nothing was emailed." }, { status: 201 });
+    const token = randomBytes(32).toString("base64url");
+    await db.teamInvite.create({ data: { workspaceId: user.workspaceId, email, groupName: group,
+      tokenHash: sha256(token), expiresAt: new Date(Date.now() + 7 * 86400_000) } });
+    return NextResponse.json({ email, group, token,
+      note: "Token shown once — share it securely. Nothing was emailed." }, { status: 201 });
   }
-  // Default: accept an invite token (single use, expiry enforced).
   const token = String(body.token ?? "");
   if (!token) return NextResponse.json({ error: "token required" }, { status: 400 });
-  const r = acceptInvite(store(), token);
-  if (!r.ok) return NextResponse.json({ error: r.error }, { status: 400 });
-  g.__cbotInvites = r.store;
-  return NextResponse.json({ ok: true, email: r.email, group: r.group,
-    note: "Invite accepted in demo store. Member account/password creation needs the auth+DB phase — not faked here." });
+  const invite = await db.teamInvite.findUnique({ where: { tokenHash: sha256(token) } }).catch(() => null);
+  if (!invite || invite.acceptedAt || invite.expiresAt < new Date())
+    return NextResponse.json({ error: "Invite invalid, used or expired." }, { status: 400 });
+  const member = await db.user.findUnique({ where: { email: invite.email } });
+  await db.$transaction(async (tx: Prisma.TransactionClient) => {
+    await tx.teamInvite.update({ where: { id: invite.id }, data: { acceptedAt: new Date() } });
+    if (member)
+      await tx.membership.upsert({
+        where: { userId_workspaceId: { userId: member.id, workspaceId: invite.workspaceId } },
+        update: {}, create: { userId: member.id, workspaceId: invite.workspaceId, role: "AGENT" },
+      });
+  });
+  return NextResponse.json({ ok: true, email: invite.email, group: invite.groupName,
+    note: member ? "Invite accepted and workspace access granted."
+      : "Invite accepted. Register with this email, then ask the owner to add you." });
 }

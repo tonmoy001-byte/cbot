@@ -1,4 +1,4 @@
-import { seedEngine, type EngineState } from "./conversation";
+import { emptyEngine, type EngineState } from "./conversation";
 import { normalizeEngine } from "./billing";
 import type { PaymentLink } from "./paylinks";
 import { timingSafeEqual } from "node:crypto";
@@ -12,7 +12,7 @@ import { timingSafeEqual } from "node:crypto";
  */
 const g = globalThis as unknown as { __cbotBilling?: EngineState; __cbotPaylinks?: PaymentLink[] };
 export function billingStore(): EngineState {
-  if (!g.__cbotBilling) g.__cbotBilling = normalizeEngine(seedEngine());
+  if (!g.__cbotBilling) g.__cbotBilling = normalizeEngine(emptyEngine());
   return g.__cbotBilling;
 }
 export function setBillingStore(s: EngineState) { g.__cbotBilling = s; }

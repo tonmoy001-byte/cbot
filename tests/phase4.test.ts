@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { seedBrain } from "../src/lib/catalog";
-import { seedEngine } from "../src/lib/conversation";
+import { fixtureBrain } from "../src/lib/catalog";
+import { fixtureEngine } from "../src/lib/conversation";
 import {
   HttpMediaAdapters, MockMediaAdapters, decidePhotoMatch, downloadAttachment,
   getMediaConfig, mediaHealth, parseOrderFromTranscript, processPhoto, processVoice,
@@ -9,11 +9,11 @@ import {
 } from "../src/lib/media";
 
 const mock = new MockMediaAdapters();
-const conv = (s: ReturnType<typeof seedEngine>, id = "c1") => s.conversations.find((c) => c.id === id)!;
+const conv = (s: ReturnType<typeof fixtureEngine>, id = "c1") => s.conversations.find((c) => c.id === id)!;
 
 test("photo match: above threshold grounded reply + card, 2 credits in ledger", async () => {
-  const s0 = seedEngine();
-  const r = await processPhoto(s0, seedBrain, "c1", { mockLabel: "earbuds photo" }, mock.vision);
+  const s0 = fixtureEngine();
+  const r = await processPhoto(s0, fixtureBrain, "c1", { mockLabel: "earbuds photo" }, mock.vision);
   assert.equal(r.action, "photo_matched");
   assert.equal(r.card?.title, "Wireless earbuds (demo)");
   assert.match(r.card!.subtitle, /1,450/);
@@ -25,29 +25,29 @@ test("photo match: above threshold grounded reply + card, 2 credits in ledger", 
 
 test("photo low-confidence + unknown: handover, no product/price invented", async () => {
   for (const label of ["blurry photo", "unknown shoe photo"]) {
-    const r = await processPhoto(seedEngine(), seedBrain, "c1", { mockLabel: label }, mock.vision);
+    const r = await processPhoto(fixtureEngine(), fixtureBrain, "c1", { mockLabel: label }, mock.vision);
     assert.equal(r.action, "photo_handover", label);
     const reply = conv(r.state).messages.filter((m) => m.from === "cbot").at(-1)!;
     assert.ok(!/৳\d/.test(reply.text), label);
     assert.ok(!reply.text.toLowerCase().includes("earbuds"), label);
     assert.equal(conv(r.state).mode, "human");
   }
-  assert.equal(decidePhotoMatch([{ productId: "p1", confidence: 0.9 }, { productId: "p3", confidence: 0.85 }], seedBrain).decision, "handover");
-  assert.equal(decidePhotoMatch([{ productId: "nope", confidence: 0.99 }], seedBrain).decision, "handover");
-  assert.equal(decidePhotoMatch([], seedBrain).reason, "no-candidate");
+  assert.equal(decidePhotoMatch([{ productId: "p1", confidence: 0.9 }, { productId: "p3", confidence: 0.85 }], fixtureBrain).decision, "handover");
+  assert.equal(decidePhotoMatch([{ productId: "nope", confidence: 0.99 }], fixtureBrain).decision, "handover");
+  assert.equal(decidePhotoMatch([], fixtureBrain).reason, "no-candidate");
 });
 
 test("photo/voice failed + not_configured: 0 charge, handover, fetch never called", async () => {
-  const s0 = seedEngine();
-  const fail = await processPhoto(s0, seedBrain, "c1", { mockLabel: "fail photo" }, mock.vision);
+  const s0 = fixtureEngine();
+  const fail = await processPhoto(s0, fixtureBrain, "c1", { mockLabel: "fail photo" }, mock.vision);
   assert.equal(fail.state.credits, s0.credits);
   assert.equal(fail.state.ledger[0].type, "media-failed"); assert.equal(fail.state.ledger[0].credits, 0);
 
   let called = false;
   const http = new HttpMediaAdapters(getMediaConfig({}), async () => { called = true; return { ok: true, status: 200, json: async () => ({}) }; });
-  const ncPhoto = await processPhoto(seedEngine(), seedBrain, "c1", { url: "https://scontent.xx.fbcdn.net/a.jpg" }, http.vision);
+  const ncPhoto = await processPhoto(fixtureEngine(), fixtureBrain, "c1", { url: "https://scontent.xx.fbcdn.net/a.jpg" }, http.vision);
   assert.equal(ncPhoto.action, "photo_not_configured"); assert.equal(ncPhoto.state.credits, 50);
-  const ncVoice = await processVoice(seedEngine(), seedBrain, "c1", { url: "https://scontent.xx.fbcdn.net/a.ogg" }, http.stt);
+  const ncVoice = await processVoice(fixtureEngine(), fixtureBrain, "c1", { url: "https://scontent.xx.fbcdn.net/a.ogg" }, http.stt);
   assert.equal(ncVoice.action, "voice_not_configured"); assert.equal(ncVoice.state.credits, 50);
   const emb = await http.embeddings.embed(["earbuds"]);
   assert.equal(emb.ok, false); assert.equal(emb.error, "not_configured");
@@ -56,8 +56,8 @@ test("photo/voice failed + not_configured: 0 charge, handover, fetch never calle
 });
 
 test("voice transcript -> grounded text reply, 3 credits, no TTS", async () => {
-  const s0 = seedEngine();
-  const r = await processVoice(s0, seedBrain, "c1", { mockLabel: "voice price" }, mock.stt);
+  const s0 = fixtureEngine();
+  const r = await processVoice(s0, fixtureBrain, "c1", { mockLabel: "voice price" }, mock.stt);
   assert.equal(r.action, "voice_replied");
   assert.match(r.transcript!, /earbuds dam koto/);
   assert.equal(r.state.credits, s0.credits - 3);
@@ -68,29 +68,29 @@ test("voice transcript -> grounded text reply, 3 credits, no TTS", async () => {
 });
 
 test("voice transcript full order: order created with code totals, charged once", async () => {
-  const s0 = seedEngine();
-  const r = await processVoice(s0, seedBrain, "c1", { mockLabel: "voice order" }, mock.stt);
+  const s0 = fixtureEngine();
+  const r = await processVoice(s0, fixtureBrain, "c1", { mockLabel: "voice order" }, mock.stt);
   assert.equal(r.action, "voice_order");
   assert.equal(r.state.orders.length, 1);
   assert.equal(r.state.orders[0].total, 1450 + 60);
   assert.equal(r.state.orders[0].phone, "01712345678");
   assert.equal(r.state.credits, s0.credits - 3);
-  assert.equal(parseOrderFromTranscript("earbuds dam koto?", seedBrain), null);
+  assert.equal(parseOrderFromTranscript("earbuds dam koto?", fixtureBrain), null);
 });
 
 test("voice failed/stopped/human: no charge", async () => {
-  const fail = await processVoice(seedEngine(), seedBrain, "c1", { mockLabel: "voice fail" }, mock.stt);
+  const fail = await processVoice(fixtureEngine(), fixtureBrain, "c1", { mockLabel: "voice fail" }, mock.stt);
   assert.equal(fail.state.credits, 50); assert.equal(fail.state.ledger[0].credits, 0);
-  const stopped = await processPhoto({ ...seedEngine(), assistantStopped: true }, seedBrain, "c1", { mockLabel: "earbuds" }, mock.vision);
+  const stopped = await processPhoto({ ...fixtureEngine(), assistantStopped: true }, fixtureBrain, "c1", { mockLabel: "earbuds" }, mock.vision);
   assert.equal(stopped.action, "photo_blocked_no_charge"); assert.equal(stopped.state.credits, 50);
-  const human = await processVoice(seedEngine(), seedBrain, "c2", { mockLabel: "voice price" }, mock.stt);
+  const human = await processVoice(fixtureEngine(), fixtureBrain, "c2", { mockLabel: "voice price" }, mock.stt);
   assert.equal(human.action, "voice_blocked_no_charge"); assert.equal(human.state.credits, 50);
 });
 
 test("configurable pricing + threshold from env", async () => {
   const cfg = getMediaConfig({ MEDIA_PHOTO_CREDITS: "5", MEDIA_VOICE_CREDITS: "7", MEDIA_MATCH_THRESHOLD: "0.95" });
   assert.equal(cfg.photoCredits, 5); assert.equal(cfg.voiceCredits, 7); assert.equal(cfg.matchThreshold, 0.95);
-  const r = await processPhoto(seedEngine(), seedBrain, "c1", { mockLabel: "earbuds" }, mock.vision, cfg);
+  const r = await processPhoto(fixtureEngine(), fixtureBrain, "c1", { mockLabel: "earbuds" }, mock.vision, cfg);
   assert.equal(r.action, "photo_handover"); // mock 0.93 < 0.95 threshold
   assert.equal(r.state.credits, 45);
 });
@@ -137,7 +137,7 @@ test("http adapters with keys use injected fetch and validate candidates", async
       : url.includes("transcriptions") ? { text: "earbuds dam koto?", language: "bn" }
       : { data: [{ embedding: [0.1, 0.2] }] },
   }));
-  const photo = await http.vision.matchPhoto({ url: "https://scontent.xx.fbcdn.net/a.jpg" }, seedBrain);
+  const photo = await http.vision.matchPhoto({ url: "https://scontent.xx.fbcdn.net/a.jpg" }, fixtureBrain);
   assert.equal(photo.ok, true); assert.deepEqual(photo.candidates, [{ productId: "p1", confidence: 0.9 }]);
   const voice = await http.stt.transcribe({ bytes: new Uint8Array([1, 2]), contentType: "audio/ogg" });
   assert.equal(voice.transcript, "earbuds dam koto?");

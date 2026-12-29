@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useState } from "react";
-import { bdt, isLive, productSlug, quote, seedBrain, type Brain, type Product } from "@/lib/catalog";
+import { bdt, isLive, productSlug, quote, emptyBrain, type Brain, type Product } from "@/lib/catalog";
 
 const card = "rounded-3xl border border-line bg-card p-5";
 const input = "w-full rounded-xl border border-line bg-paper px-3 py-2 text-sm";
@@ -17,7 +17,7 @@ export function ProductPhoto({ product, large }: { product: Product; large?: boo
     aria-label={`${product.name} photo placeholder`}>{product.photoLabel}</div>;
 }
 
-export function OtherProducts({ excludeId, brain = seedBrain }: { excludeId: string; brain?: Brain }) {
+export function OtherProducts({ excludeId, brain = emptyBrain }: { excludeId: string; brain?: Brain }) {
   const others = brain.products.filter((p) => p.id !== excludeId && isLive(p));
   return <section className={`${card} mt-4`}>
     <div className="flex items-center justify-between gap-3">
@@ -41,8 +41,9 @@ export function OtherProducts({ excludeId, brain = seedBrain }: { excludeId: str
 type Bill = { title: string; lines: string[]; statusPath: string };
 
 export function ProductOrderPage({ productId }: { productId: string }) {
-  const [brain, setBrain] = useState<Brain>(seedBrain);
-  useEffect(() => { fetch("/api/orders?brain=1").then((r) => r.json()).then((d) => { if (d.brain) setBrain(d.brain); }).catch(() => {}); }, []);
+  const [brain, setBrain] = useState<Brain>(emptyBrain);
+  const [loaded, setLoaded] = useState(false);
+  useEffect(() => { fetch("/api/orders?brain=1").then((r) => r.json()).then((d) => { if (d.brain) setBrain(d.brain); }).catch(() => {}).finally(() => setLoaded(true)); }, []);
   const product = brain.products.find((p) => isLive(p) && (p.id === productId
     || p.sku.toLowerCase() === productId.toLowerCase() || productSlug(p) === productId.toLowerCase()));
   const [step, setStep] = useState<"details" | "checkout" | "done">("details");
@@ -50,6 +51,7 @@ export function ProductOrderPage({ productId }: { productId: string }) {
   const [form, setForm] = useState({ qty: "1", zone: "", name: "", phone: "", address: "", offerCode: "", discountReq: "0" });
   const [msg, setMsg] = useState("");
   const [bill, setBill] = useState<Bill | null>(null);
+  if (!product && !loaded) return <main className="mx-auto max-w-xl p-6"><section className={card}><p className="text-sm text-muted">Loading product…</p></section></main>;
   if (!product) return <main className="mx-auto max-w-xl p-6"><section className={card}>
     <h1 className="text-2xl font-black">Product not found</h1>
     <p className="mt-2 text-sm text-muted">Ei product catalog e nai. <a className="underline" href="/shop">Shop dekhun</a></p></section></main>;
@@ -65,7 +67,7 @@ export function ProductOrderPage({ productId }: { productId: string }) {
     setBill(data.bill); setStep("done"); setMsg("");
   };
   return <main className="mx-auto w-full max-w-xl p-4 sm:p-8">
-    <p className="text-sm font-semibold text-muted">Demo Gadget House · product page (demo)</p>
+    <p className="text-sm font-semibold text-muted">{brain.shop?.name || "Shop"} · product page</p>
     <section className={`${card} mt-3`}>
       <ProductPhoto product={product} large />
       <div className="mt-3 flex items-start justify-between gap-3">
@@ -132,7 +134,7 @@ export function ProductOrderPage({ productId }: { productId: string }) {
         <h2 className="font-black">{bill.title}</h2>
         <ul className="mt-2 space-y-1 text-sm">{bill.lines.map((l) => <li key={l}>{l}</li>)}</ul>
         <a className="mt-3 inline-block font-bold underline" href={bill.statusPath}>Order status dekhun</a>
-        <p className="mt-2 text-xs text-muted">Team notified (demo queue). Ei bill + status link chat eo jabe live Meta connect hole.</p>
+        <p className="mt-2 text-xs text-muted">Order saved. Status link diye order track korte parben.</p>
       </div>}
       {msg && <p className="mt-3 rounded-2xl bg-paper p-3 text-sm" role="alert">{msg}</p>}
       <p className="mt-3 text-xs text-muted">Human confirm koren dispatch er age. Online payment connected na — Cash on Delivery, nothing charged.</p>
@@ -155,7 +157,7 @@ export function OrderStatusPage({ id }: { id: string }) {
   }, [id]);
   const history = Array.isArray(order?.history) ? order.history as { status: string; at: number }[] : [];
   return <main className="mx-auto w-full max-w-xl p-4 sm:p-8"><section className={card}>
-    <p className="text-sm font-semibold text-muted">Order status (demo)</p>
+    <p className="text-sm font-semibold text-muted">Order status</p>
     <h1 className="mt-1 text-2xl font-black">{id}</h1>
     {error && <p className="mt-3 rounded-2xl bg-paper p-3 text-sm">{error}</p>}
     {!order && !error && <p className="mt-3 text-sm text-muted">Loading…</p>}

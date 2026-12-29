@@ -1,2 +1,2 @@
-import DemoLogin from "@/components/DemoLogin";
-export default function Page() { return <DemoLogin />; }
+import LoginForm from "@/components/DemoLogin";
+export default function Page() { return <LoginForm />; }

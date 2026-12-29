@@ -4,7 +4,8 @@ import {
   serverStore, verifySignature, verifyWebhookChallenge,
 } from "@/lib/meta";
 import { flushBatch } from "@/lib/conversation";
-import { getBrain } from "@/lib/brain-store";
+import { loadPrimaryBrain } from "@/lib/brain-db";
+import { prisma } from "@/lib/db";
 import { modelReply } from "@/lib/model";
 import { HttpMediaAdapters, getMediaConfig } from "@/lib/media";
 import { persistMessengerTurn } from "@/lib/repo";
@@ -39,12 +40,20 @@ export async function POST(req: Request) {
   try { payload = JSON.parse(raw); } catch { return NextResponse.json({ error: "invalid_json" }, { status: 400 }); }
 
   const adapter = new MetaChannelAdapter(config);
+  const { brain, workspaceId } = await loadPrimaryBrain();
+  // Engine credit gate mirrors the real DB balance (no demo credits).
+  const db = prisma();
+  if (db && workspaceId) {
+    const account = await db.creditAccount.findUnique({ where: { workspaceId } }).catch(() => null);
+    serverStore.engine = { ...serverStore.engine, credits: account?.balance ?? 0,
+      trialDaysLeft: account?.trialEndsAt ? Math.max(0, Math.ceil((account.trialEndsAt.getTime() - Date.now()) / 86400_000)) : 0 };
+  }
   const actions: string[] = [];
   for (const ev of parseWebhook(payload)) {
     const mediaConfig = getMediaConfig();
     let r;
     try {
-      r = await handleMetaEvent(ev, { engine: serverStore.engine, brain: getBrain(), adapter, dedupe: serverStore.dedupe,
+      r = await handleMetaEvent(ev, { engine: serverStore.engine, brain, adapter, dedupe: serverStore.dedupe,
       expectedPageId: config.pageId, channelStore: serverStore.channelStore,
       postCommentRules: serverStore.postRules,
       onLead: (lead) => { serverStore.leads = [lead, ...serverStore.leads].slice(0, 500); },
@@ -70,7 +79,7 @@ export async function POST(req: Request) {
         if (waitMs) await new Promise((resolve) => setTimeout(resolve, waitMs));
         const conv = serverStore.engine.conversations.find((c) => c.id === convId);
         const before = conv?.messages.length ?? 0;
-        serverStore.engine = flushBatch(serverStore.engine, getBrain(), convId, Date.now(), { origin: new URL(req.url).origin });
+        serverStore.engine = flushBatch(serverStore.engine, brain, convId, Date.now(), { origin: new URL(req.url).origin });
         const convAfter = serverStore.engine.conversations.find((c) => c.id === convId);
         let replies = convAfter?.messages.slice(before).filter((m) => m.from === "cbot") ?? [];
         // Real model wording for grounded AI replies; fallback kept on failure.
@@ -78,7 +87,7 @@ export async function POST(req: Request) {
         if (aiReply && ev.text) {
           const history = (convAfter?.messages ?? []).filter((m) => m.from === "customer" || m.from === "cbot")
             .slice(-7, -1).map((m) => ({ from: m.from as "customer" | "cbot", text: m.text }));
-          const m = await modelReply({ brain: getBrain(), customerText: ev.text, fallbackText: aiReply.text, history });
+          const m = await modelReply({ brain, customerText: ev.text, fallbackText: aiReply.text, history });
           console.info(JSON.stringify({ event: "model_reply", ok: m.ok, error: m.ok ? null : m.error }));
           if (m.ok) replies = replies.map((x) => x.id === aiReply.id ? { ...x, text: m.text } : x);
         }

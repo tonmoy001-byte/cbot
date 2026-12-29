@@ -2,16 +2,18 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { bdt, isLive, productSlug } from "@/lib/catalog";
-import { getBrain } from "@/lib/brain-store";
+import { loadPrimaryBrain } from "@/lib/brain-db";
+import type { Brain } from "@/lib/catalog";
 import { OtherProducts, ProductPhoto } from "@/components/OrderPages";
 
 export const dynamic = "force-dynamic";
-const find = (id: string) => getBrain().products.find((x) => isLive(x) &&
+const find = (brain: Brain, id: string) => brain.products.find((x) => isLive(x) &&
   (x.id === id || x.sku.toLowerCase() === id.toLowerCase() || productSlug(x) === id.toLowerCase()));
 
 export async function generateMetadata({ params }: { params: Promise<{ productId: string }> }): Promise<Metadata> {
   const { productId } = await params;
-  const p = find(productId);
+  const { brain } = await loadPrimaryBrain();
+  const p = find(brain, productId);
   if (!p) return { title: "Product not found" };
   const desc = p.description ?? `${p.name} — ${bdt(p.priceBdt)}, ${p.stock > 0 ? `stock ${p.stock}` : "stock out"}. Cash on Delivery.`;
   return { title: `${p.name} — ${bdt(p.priceBdt)}`, description: desc,
@@ -23,12 +25,12 @@ export async function generateMetadata({ params }: { params: Promise<{ productId
 // Product details page (card "Details" target, slug/id/SKU): catalog facts only, draft hidden.
 export default async function Page({ params }: { params: Promise<{ productId: string }> }) {
   const { productId } = await params;
-  const brain = getBrain();
-  const p = find(productId);
+  const { brain } = await loadPrimaryBrain();
+  const p = find(brain, productId);
   if (!p) notFound();
   return (
     <main className="mx-auto min-h-screen w-full max-w-3xl px-5 py-10">
-      <p className="text-sm text-muted">{brain.shop?.name ?? "Demo shop"} · product details · /landing/{productSlug(p)}</p>
+      <p className="text-sm text-muted">{brain.shop?.name || "Shop"} · product details · /landing/{productSlug(p)}</p>
       <div className="mt-3"><ProductPhoto product={p} large /></div>
       <h1 className="mt-3 break-words text-4xl font-black">{p.name}</h1>
       {p.description && <p className="mt-2 text-muted">{p.description}</p>}
@@ -44,7 +46,7 @@ export default async function Page({ params }: { params: Promise<{ productId: st
         <Link className="rounded-full bg-moss px-5 py-3 font-bold text-white" href={`/order/${p.id}`}>Buy Now</Link>
         <Link className="rounded-full border border-line bg-card px-5 py-3 font-bold" href="/shop">See all</Link>
       </div>
-      <OtherProducts excludeId={p.id} />
+      <OtherProducts excludeId={p.id} brain={brain} />
     </main>
   );
 }

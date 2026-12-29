@@ -3,17 +3,17 @@ import test from "node:test";
 import {
   addKnowledgeText, addSavedReply, answer, askKnowledge, cappedDiscount, findProduct, productSlug,
   recordUnknown, resolveUnknownToKnowledge, rewriteGuard, rewriteSavedReply, searchProducts,
-  seedBrain, suggestSavedReply, upsertProduct, validateProduct, type Brain,
+  fixtureBrain, suggestSavedReply, upsertProduct, validateProduct, type Brain,
 } from "../src/lib/catalog";
 import { getBrain, resetBrain, setBrain } from "../src/lib/brain-store";
-import { applyAutoSuggest, createOrder, flushBatch, receiveMessage, seedEngine, sendSavedReply, setOrderStatus } from "../src/lib/conversation";
+import { applyAutoSuggest, createOrder, flushBatch, receiveMessage, fixtureEngine, sendSavedReply, setOrderStatus } from "../src/lib/conversation";
 import { savedCandidates, savedMatch } from "../src/lib/gaps";
 import { createPublicOrder, newOrderStore, updatePublicOrderStatus } from "../src/lib/orders";
-import { receiptCard, resolveWelcome, seedWelcome, slashMatches } from "../src/lib/sequence";
+import { receiptCard, resolveWelcome, defaultWelcome, slashMatches } from "../src/lib/sequence";
 import { addToCart, captureLead, cartTotals, checkoutCod, createWidgetStore, postWidgetMessage, widgetDomainAllowed } from "../src/lib/surfaces";
-import { publishInstruction, recordFeedback, seedTeachState, setCorrection, teachExamples } from "../src/lib/teach";
+import { publishInstruction, recordFeedback, emptyTeachState, setCorrection, teachExamples } from "../src/lib/teach";
 
-const clone = (): Brain => JSON.parse(JSON.stringify(seedBrain));
+const clone = (): Brain => JSON.parse(JSON.stringify(fixtureBrain));
 const buyer = { name: "Demo Buyer", phone: "01712345678", address: "House 1, Mirpur, Dhaka" };
 
 test("saved reply add: name/shortcut/scope/variables/productIds/limits", () => {
@@ -34,7 +34,7 @@ test("saved reply send + slash picker any mode data + variables/product cards", 
   brain.savedReplies.push({ id: "sx", name: "Promo", shortcut: "promo", trigger: "promo", scope: "shared",
     answer: "Hi {{name}}", variables: {}, productIds: ["p1"] });
   assert.equal(slashMatches("/pro", brain.savedReplies)[0].name, "Promo");
-  const s = seedEngine();
+  const s = fixtureEngine();
   const missing = sendSavedReply(s, brain, "c1", "sx", { name: "" });
   // customer name fills {{name}} by default; explicit empty still falls back via vars merge order check below
   const sent = sendSavedReply(s, brain, "c1", "/promo", {}, Date.now(), "https://shop.example");
@@ -66,7 +66,7 @@ test("auto-suggest chip + toggle + deterministic 0-credit ledger", () => {
   const brain = clone();
   assert.equal(suggestSavedReply("delivery time koto?", brain)?.chip, "Suggest: Delivery time");
   assert.equal(suggestSavedReply("delivery time koto?", brain)?.score, suggestSavedReply("delivery time koto?", brain)?.score);
-  let s = receiveMessage(seedEngine(), "c1", "delivery time koto?");
+  let s = receiveMessage(fixtureEngine(), "c1", "delivery time koto?");
   const r = applyAutoSuggest(s, brain, "c1");
   assert.equal(r.error, undefined);
   assert.ok(r.state.ledger.some((l) => l.type === "auto-suggest" && l.credits === 0));
@@ -165,7 +165,7 @@ test("knowledge paste/upload txt-md + precedence + Ask + indexing ledger", () =>
 
 test("unknown record on clarify + resolve to knowledge", () => {
   const brain = clone();
-  let s = receiveMessage(seedEngine(), "c1", "kichu ekta chai xyz");
+  let s = receiveMessage(fixtureEngine(), "c1", "kichu ekta chai xyz");
   s = flushBatch(s, brain, "c1", Date.now() + 1000);
   assert.ok((s.unknowns ?? []).some((u) => u.question.includes("xyz")));
   assert.ok((brain.unknowns ?? []).length >= 1);
@@ -177,7 +177,7 @@ test("unknown record on clarify + resolve to knowledge", () => {
 });
 
 test("teach thumbs wired: feedback -> correction -> publish -> instruction examples affect reply", () => {
-  let teach = seedTeachState();
+  let teach = emptyTeachState();
   const down = recordFeedback(teach, { messageId: "m1", customerText: "gift ache?", botReply: "No.", thumb: "down", reasons: ["did-not-answer"] });
   assert.equal(down.error, undefined);
   const corrected = setCorrection(down.state, down.feedback!.id, "Ji, gift wrap ache — 50 taka.");
@@ -193,13 +193,13 @@ test("teach thumbs wired: feedback -> correction -> publish -> instruction examp
 
 test("welcome delayMs + dynamic origin cards + receipt statusPath", () => {
   const brain = clone();
-  const steps = resolveWelcome(seedWelcome, brain, "https://my-shop.example");
+  const steps = resolveWelcome(defaultWelcome, brain, "https://my-shop.example");
   assert.ok(steps.some((o) => (o.delayMs ?? 0) > 0));
   const cards = steps.find((o) => o.kind === "cards");
   assert.ok(cards?.kind === "cards" && cards.cards[0].buttons[0].url?.startsWith("https://my-shop.example/order/"));
   const receipt = receiptCard({ id: "ORD-1", productName: "Earbuds", qty: 1, total: 1510, status: "pending", statusPath: "/order/status/ORD-1" }, undefined, "https://my-shop.example");
   assert.equal(receipt.buttons[0].url, "https://my-shop.example/order/status/ORD-1");
-  const chat = createOrder(seedEngine(), clone(), { conversationId: "c1", productId: "p1", qty: 1, discountReq: 0, ...buyer, origin: "https://my-shop.example" });
+  const chat = createOrder(fixtureEngine(), clone(), { conversationId: "c1", productId: "p1", qty: 1, discountReq: 0, ...buyer, origin: "https://my-shop.example" });
   assert.equal(chat.error, undefined);
   assert.ok(chat.order!.statusPath?.startsWith("/order/status/"));
   assert.equal(chat.order!.delivery, null); // zone unset, charge later
@@ -226,12 +226,12 @@ test("single brain store: dashboard POST payload sanitized, surfaces read same c
   assert.match(answer("earbuds dam koto?", getBrain()).text, /999/);
   assert.equal(setBrain({ nope: true }).error, "Invalid brain payload.");
   resetBrain();
-  assert.equal(getBrain().products[0].priceBdt, 1450);
+  assert.equal(getBrain().products.length, 0); // runtime default is empty, no demo catalog
 });
 
 test("chat order stock decrement + cancel restore", () => {
   const brain = clone();
-  const r = createOrder(seedEngine(), brain, { conversationId: "c1", productId: "p3", qty: 3, zone: "Dhaka", discountReq: 0, ...buyer });
+  const r = createOrder(fixtureEngine(), brain, { conversationId: "c1", productId: "p3", qty: 3, zone: "Dhaka", discountReq: 0, ...buyer });
   assert.equal(r.error, undefined);
   assert.equal(brain.products[2].stock, 29);
   setOrderStatus(r.state, r.order!.id, "cancelled", Date.now(), brain);

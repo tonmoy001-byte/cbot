@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
-import { seedBrain } from "../src/lib/catalog";
+import { fixtureBrain } from "../src/lib/catalog";
 import { getModelConfig, modelConfigured, modelReply, modelReplySafe } from "../src/lib/model";
 import { rateLimit, readJson, resetRateLimits } from "../src/lib/http-guard";
 import { publicBrain } from "../src/lib/brain-store";
@@ -13,7 +13,7 @@ test("model config: provider bases, no key = not configured, fetch never called"
   assert.equal(c.baseUrl, "https://openrouter.ai/api/v1");
   assert.equal(modelConfigured(c), false);
   let called = false;
-  const r = await modelReply({ brain: seedBrain, customerText: "dam koto", fallbackText: "৳1,450" }, c,
+  const r = await modelReply({ brain: fixtureBrain, customerText: "dam koto", fallbackText: "৳1,450" }, c,
     async () => { called = true; throw new Error("must not call"); });
   assert.equal(r.ok, false); assert.equal(called, false);
   assert.equal(getModelConfig({ MODEL_PROVIDER: "google" }).baseUrl,
@@ -25,11 +25,11 @@ test("model reply: grounded wording accepted, invented price/link rejected", asy
   const okFetch = async () => ({ ok: true, status: 200, json: async () => ({
     choices: [{ message: { content: "Hya bhai, earbuds ache, dam ৳1,450. Order korte name, phone, address din." } }],
     usage: { prompt_tokens: 100, completion_tokens: 20 } }) });
-  const ok = await modelReply({ brain: seedBrain, customerText: "earbuds dam koto", fallbackText: "Wireless earbuds — ৳1,450, stock 18." }, cfg, okFetch);
+  const ok = await modelReply({ brain: fixtureBrain, customerText: "earbuds dam koto", fallbackText: "Wireless earbuds — ৳1,450, stock 18." }, cfg, okFetch);
   assert.equal(ok.ok, true);
   const badFetch = async () => ({ ok: true, status: 200, json: async () => ({
     choices: [{ message: { content: "Special price ৳999 only today! https://evil.example" } }] }) });
-  const bad = await modelReply({ brain: seedBrain, customerText: "earbuds dam koto", fallbackText: "৳1,450" }, cfg, badFetch);
+  const bad = await modelReply({ brain: fixtureBrain, customerText: "earbuds dam koto", fallbackText: "৳1,450" }, cfg, badFetch);
   assert.equal(bad.ok, false);
   assert.equal(modelReplySafe("Dam ৳1,450, stock 18", "price 1450 stock 18", "dam?", "৳1,450"), true);
 });
@@ -48,10 +48,10 @@ test("rate limit + body cap", async () => {
 });
 
 test("public brain strips private data, keeps catalog", () => {
-  const brain = { ...seedBrain, bannedPhones: ["01700000000"],
+  const brain = { ...fixtureBrain, bannedPhones: ["01700000000"],
     leads: [{ id: "lead-test", kind: "stock-notify" as const, phone: "01700000001", at: 1, status: "captured-demo" as const }] };
   const pub = publicBrain(brain);
-  assert.equal(pub.products.length, seedBrain.products.length);
+  assert.equal(pub.products.length, fixtureBrain.products.length);
   assert.deepEqual(pub.knowledge, []); assert.deepEqual(pub.savedReplies, []);
   assert.deepEqual(pub.bannedPhones, []); assert.deepEqual(pub.leads, []);
   assert.equal(pub.offers[0].code, "");

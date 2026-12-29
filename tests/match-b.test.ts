@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { seedEngine } from "../src/lib/conversation";
+import { fixtureEngine } from "../src/lib/conversation";
 import {
   CREDIT_PACKS, GatedStubAdapter, MIN_TOPUP_BDT, QR_TTL_MS, activateWhatsapp,
   applyPaylinkActivation, confirmTopup, createTopup, debitCredits, getPaymentConfig,
@@ -18,19 +18,19 @@ import {
   invoicePrintData, leadDailyBucketsDhaka, leadDetail, leadStats, markFollowupSent,
   markHandedOff, markInTransit, markNoShow, moveLead, pathaoAuthFlow, proposeBooking,
   recordBroadcastTestSend, recordInterest, rescheduleBooking, searchBookings, searchLeads,
-  seedOps2, selectCourierOrders, setBroadcastsSwitch, setFollowupsSwitch, setLeadPageSwitch,
+  fixtureOps2, selectCourierOrders, setBroadcastsSwitch, setFollowupsSwitch, setLeadPageSwitch,
   setOrderStatus, snoozeLead, toggleLeadStar, verifyAdvance, confirmBooking,
   type Ops2State,
 } from "../src/lib/ops2";
 import {
-  broadcastOfferContext, createBroadcast as growthBroadcast, enroll, seedGrowth,
+  broadcastOfferContext, createBroadcast as growthBroadcast, enroll, fixtureGrowth,
   setGrowthSwitch, testBroadcast,
 } from "../src/lib/growth";
 import { canDebit } from "../src/lib/repo";
 
 const T0 = Date.UTC(2026, 11, 28, 4, 0, 0);
 const H = 3600_000, D = 24 * H;
-const empty = (): Ops2State => ({ ...seedOps2(T0), courierOrders: [], courierSelection: [],
+const empty = (): Ops2State => ({ ...fixtureOps2(T0), courierOrders: [], courierSelection: [],
   exportBatches: [], interests: [], broadcasts: [], leads: [], bookings: [], leadPages: [] });
 const owner = { userId: "o1", workspaceId: "w1", role: "OWNER" as const };
 const admin = { userId: "a1", workspaceId: "w1", role: "ADMIN" as const };
@@ -39,8 +39,8 @@ test("billing: min1000 packs/custom, terms gate, gated stubs, QR60, topup again"
   assert.deepEqual([...CREDIT_PACKS], [1000, 2000, 5000, 10000]);
   assert.equal(MIN_TOPUP_BDT, 1000);
   assert.ok(validatePack(999)); assert.equal(validatePack(1500), null); // custom
-  assert.match(createTopup(seedEngine(T0), 1000, "bkash", T0).error!, /Terms gate/);
-  const r = createTopup(seedEngine(T0), 1500, "nagad", T0, { termsAccepted: true });
+  assert.match(createTopup(fixtureEngine(T0), 1000, "bkash", T0).error!, /Terms gate/);
+  const r = createTopup(fixtureEngine(T0), 1500, "nagad", T0, { termsAccepted: true });
   assert.ok(r.topup); assert.equal(r.state.credits, 50);
   for (const m of ["nagad", "card", "bank"] as const) {
     const a = paymentAdapters(getPaymentConfig({ NAGAD_MERCHANT_ID: "x", NAGAD_API_KEY: "y" }))[m];
@@ -59,7 +59,7 @@ test("billing: min1000 packs/custom, terms gate, gated stubs, QR60, topup again"
 });
 
 test("billing: debit non-negative + low-balance email queue, ledger attribution + statement", () => {
-  const s = { ...seedEngine(T0), credits: 25, lowBalanceThreshold: 20 };
+  const s = { ...fixtureEngine(T0), credits: 25, lowBalanceThreshold: 20 };
   const d1 = debitCredits(s, 10, { source: "ai-reply", channel: "messenger", conversationId: "c1", customerId: "cu1" }, T0);
   assert.equal(d1.debited, true); assert.equal(d1.state.credits, 15); assert.equal(d1.lowBalance, true);
   const norm = normalizeEngine(d1.state);
@@ -87,19 +87,19 @@ test("paylink purpose credit/whatsapp, copy message, confirm activates + owner n
   const paid = confirmPaymentLink(c.links, owner, c.link!.id, { kind: "owner-confirm", providerRef: "TXN1", amountBdt: 2000 }, T0);
   assert.equal(paid.paid, true); assert.equal(paid.activation!.purpose, "credit");
   assert.equal(paid.ownerNotification!.delivered, false);
-  const act = applyPaylinkActivation(seedEngine(T0), paid.link!, T0);
+  const act = applyPaylinkActivation(fixtureEngine(T0), paid.link!, T0);
   assert.equal(act.activated, true); assert.equal(act.state.credits, 2050);
   assert.equal(normalizeEngine(act.state).ownerNotifyQueue.length, 1);
   assert.equal(applyPaylinkActivation(act.state, paid.link!, T0).duplicate, true);
   assert.equal(applyPaylinkActivation(act.state, paid.link!, T0).state.credits, 2050);
   const w = createPaymentLink([], admin, { title: "WA", amountBdt: 3000, purpose: "whatsapp", whatsappMonths: 3 }, T0);
   const wp = confirmPaymentLink(w.links, owner, w.link!.id, { kind: "owner-confirm", providerRef: "TXN2", amountBdt: 3000 }, T0);
-  const wa = applyPaylinkActivation(seedEngine(T0), wp.link!, T0);
+  const wa = applyPaylinkActivation(fixtureEngine(T0), wp.link!, T0);
   assert.equal(normalizeEngine(wa.state).whatsappSub!.months, 3);
 });
 
 test("whatsapp subscription prorate/renewal/reminder", () => {
-  const a = activateWhatsapp(seedEngine(T0), 1, T0);
+  const a = activateWhatsapp(fixtureEngine(T0), 1, T0);
   assert.equal(a.sub!.expiresAt, T0 + 30 * D);
   const renew = quoteWhatsappSubscription(a.state, 2, T0 + 10 * D, "extend");
   assert.equal(renew.dueBdt, 2000); assert.equal(renew.newExpiresAt, T0 + 90 * D);
@@ -157,7 +157,7 @@ test("followup interest tiers trigger, final offer, trend, switch", () => {
   assert.equal(dueFollowups(off, T0 + 20 * H).length, 0);
   assert.equal(markFollowupSent(off, "c1", T0 + 20 * H).error, "followups_off");
   // growth switch mirrors
-  const g = setGrowthSwitch(seedGrowth(T0), "followupsEnabled", false);
+  const g = setGrowthSwitch(fixtureGrowth(T0), "followupsEnabled", false);
   assert.match(enroll(g, "cu1", "abandoned", T0).error!, /OFF/);
 });
 
@@ -177,7 +177,7 @@ test("broadcast audience/cards/test gate/offer agent context/switch", () => {
   assert.match(broadcastOfferAgentContext(s, T0)!, /20% off earbuds/);
   assert.equal(broadcastGate(setBroadcastsSwitch(s, false), id).reason, "broadcasts_off");
   // growth mirror: test gate + offer context
-  const g = growthBroadcast(seedGrowth(T0), { title: "Eid", message: "hi", segment: "recent-23h",
+  const g = growthBroadcast(fixtureGrowth(T0), { title: "Eid", message: "hi", segment: "recent-23h",
     scheduledAt: T0, offer: "20% off" }, T0);
   assert.equal(broadcastOfferContext(g.state, T0), null);
   const gt = testBroadcast(g.state, g.broadcast!.id, "owner", T0).state;
@@ -211,8 +211,8 @@ test("leads per-page switch default off, follow-up rename, stats/star/untouched/
   assert.equal(leadStats(s, T0).snoozed, 1);
   s = moveLead(s, a.lead!.id, "won", T0 + 3 * H).state;
   assert.equal(leadStats(s, T0).results.wonValueBdt, 1500);
-  const viewer = seedOps2(T0).team.find((m) => m.preset === "viewer")!;
-  const agent = seedOps2(T0).team.find((m) => m.preset === "agent")!;
+  const viewer = fixtureOps2(T0).team.find((m) => m.preset === "viewer")!;
+  const agent = fixtureOps2(T0).team.find((m) => m.preset === "agent")!;
   assert.equal(exportLeads(s, { member: viewer }).error, "forbidden");
   const exp = exportLeads(s, { member: agent, maskPhone: true });
   assert.match(exp.csv!, /01700\*\*\*001/); assert.doesNotMatch(exp.csv!, /01700000001/);

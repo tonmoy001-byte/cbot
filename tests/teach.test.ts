@@ -4,7 +4,7 @@ import {
   REASON_CHIPS, TEACH_DAILY_LIMIT, addRegressionCase, buildDraftInstruction,
   buildRegressionSuite, currentInstruction, diffLines, evaluatePublishGate,
   formatDiff, groundedMockReply, publishInstruction, recordFeedback,
-  replayFeedback, runRegressionSuite, seedTeachState, setCorrection,
+  replayFeedback, runRegressionSuite, emptyTeachState, setCorrection,
   teachDayKey, teachExamples, teachRemainingToday, type TeachState,
 } from "../src/lib/teach";
 
@@ -19,7 +19,7 @@ const down = (s: TeachState, n = 1, now = T0) => recordFeedback(s, {
 }, now);
 
 test("reason chips: down requires a valid chip, up stores none, dupes deduped", () => {
-  const s0 = seedTeachState("ws1");
+  const s0 = emptyTeachState("ws1");
   assert.ok(REASON_CHIPS.length >= 5 && REASON_CHIPS.every((c) => c.id && c.label));
   const noChip = recordFeedback(s0, { messageId: "m1", customerText: "dam?", botReply: "x", thumb: "down" }, T0);
   assert.match(noChip.error!, /reason chip/);
@@ -39,7 +39,7 @@ test("reason chips: down requires a valid chip, up stores none, dupes deduped", 
 });
 
 test("re-thumbing same message updates in place, flipping to down clears correction", () => {
-  let s = down(seedTeachState("ws1")).state;
+  let s = down(emptyTeachState("ws1")).state;
   s = setCorrection(s, "fb-1", "Earbuds ৳1,450, stock ache.", T0).state;
   assert.equal(s.feedback[0].status, "corrected");
   const up = recordFeedback(s, {
@@ -63,7 +63,7 @@ test("correction line diff: add/remove/same via LCS, identical rejected", () => 
   assert.equal(diffLines("a\r\nb\n", "a\nb").changed, false);
   assert.deepEqual(diffLines("", "new").lines.map((l) => l.type), ["add"]);
 
-  let s = down(seedTeachState("ws1")).state;
+  let s = down(emptyTeachState("ws1")).state;
   assert.match(setCorrection(s, "fb-1", "Earbuds ৳9,999, stock ache.", T0).error!, /identical/);
   assert.match(setCorrection(s, "fb-1", "  ", T0).error!, /empty/);
   assert.match(setCorrection(s, "missing", "x", T0).error!, /not found/);
@@ -75,7 +75,7 @@ test("correction line diff: add/remove/same via LCS, identical rejected", () => 
 });
 
 test("replay mock is deterministic and grounded: correction > fact verbatim > clarify, invents nothing", () => {
-  let s = down(seedTeachState("ws1")).state;
+  let s = down(emptyTeachState("ws1")).state;
   s = setCorrection(s, "fb-1", "Earbuds ৳1,450, stock ache.", T0).state;
   const facts = [{ id: "delivery", keywords: ["delivery", "charge"], text: "Dhaka delivery ৳60." }];
   const examples = teachExamples(s);
@@ -96,11 +96,11 @@ test("replay mock is deterministic and grounded: correction > fact verbatim > cl
   // Replay helper compares against the correction.
   const replay = replayFeedback(s, "fb-1", facts);
   assert.equal(replay.pass, true);
-  assert.equal(replayFeedback(down(seedTeachState("ws1")).state, "fb-1").error !== undefined, true);
+  assert.equal(replayFeedback(down(emptyTeachState("ws1")).state, "fb-1").error !== undefined, true);
 });
 
 test("regression suite: derived cases pass, removed lines excluded, conflicts/custom cases fail", () => {
-  let s = down(seedTeachState("ws1")).state;
+  let s = down(emptyTeachState("ws1")).state;
   s = setCorrection(s, "fb-1", "Earbuds ৳1,450, stock ache.", T0).state;
   s = recordFeedback(s, { messageId: "m2", customerText: "delivery time?", botReply: "Dhaka 1-2 din.", thumb: "up" }, T0).state;
   const suite = buildRegressionSuite(s);
@@ -131,7 +131,7 @@ test("regression suite: derived cases pass, removed lines excluded, conflicts/cu
 });
 
 test("publish gate blocks unresolved/failing/empty, then creates instruction version data", () => {
-  let s = down(seedTeachState("ws1")).state;
+  let s = down(emptyTeachState("ws1")).state;
   const gate = evaluatePublishGate(s, "Be helpful.");
   assert.equal(gate.ok, false);
   assert.match(gate.blockers.join(" "), /still need a correction/);
@@ -142,7 +142,7 @@ test("publish gate blocks unresolved/failing/empty, then creates instruction ver
 
   s = setCorrection(s, "fb-1", "Earbuds ৳1,450, stock ache.", T0).state;
   assert.equal(evaluatePublishGate(s, "   ").ok, false); // empty draft
-  assert.equal(evaluatePublishGate(seedTeachState("ws1"), "Be helpful.").ok, false); // empty suite
+  assert.equal(evaluatePublishGate(emptyTeachState("ws1"), "Be helpful.").ok, false); // empty suite
 
   const draft = buildDraftInstruction(s, "Be helpful.");
   assert.match(draft, /Learned rules/);
@@ -172,7 +172,7 @@ test("publish gate blocks unresolved/failing/empty, then creates instruction ver
 
 test("30/day limit per workspace per Dhaka day; updates free, next day resets", () => {
   assert.equal(teachDayKey(T0), "2026-12-28");
-  let s = seedTeachState("ws1");
+  let s = emptyTeachState("ws1");
   for (let i = 1; i <= TEACH_DAILY_LIMIT; i++) {
     const r = recordFeedback(s, {
       messageId: `m${i}`, customerText: `question ${i}?`, botReply: `answer ${i}`, thumb: "up",

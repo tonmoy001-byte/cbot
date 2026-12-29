@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { seedBrain } from "../src/lib/catalog";
+import { fixtureBrain } from "../src/lib/catalog";
 import {
   WIDGET_DAILY_LIMIT, addToCart, calendarByDay, cartTotals, checkoutCod,
   createSocialPost, createWidgetStore, dhakaDayKey, dueSocialPosts,
@@ -15,12 +15,12 @@ const noFetch: FetchFn = async () => { throw new Error("fetch must not be called
 
 test("widget: AI disclosure first reply, grounded answer, cursor polling", () => {
   let store = createWidgetStore();
-  const r1 = postWidgetMessage(store, "v1", "earbuds dam koto?", seedBrain, t0);
+  const r1 = postWidgetMessage(store, "v1", "earbuds dam koto?", fixtureBrain, t0);
   store = r1.store;
   assert.equal(r1.status, 200);
   assert.match(r1.reply!.text, /AI assistant/);
   assert.match(r1.reply!.text, /1,450/);
-  const r2 = postWidgetMessage(store, "v1", "delivery time", seedBrain, t0 + 1000);
+  const r2 = postWidgetMessage(store, "v1", "delivery time", fixtureBrain, t0 + 1000);
   store = r2.store;
   assert.doesNotMatch(r2.reply!.text, /You are chatting/); // disclosure once
   const all = pollWidgetMessages(store, "v1", 0);
@@ -35,40 +35,40 @@ test("widget: AI disclosure first reply, grounded answer, cursor polling", () =>
 test("widget: 200 msgs/visitor/day limit, per visitor, resets next Dhaka day", () => {
   const store = createWidgetStore();
   store.counts[`v1:${dhakaDayKey(t0)}`] = WIDGET_DAILY_LIMIT - 1;
-  const ok = postWidgetMessage(store, "v1", "earbuds?", seedBrain, t0);
+  const ok = postWidgetMessage(store, "v1", "earbuds?", fixtureBrain, t0);
   assert.equal(ok.status, 200);
   assert.equal(ok.remaining, 0);
-  const blocked = postWidgetMessage(ok.store, "v1", "earbuds?", seedBrain, t0);
+  const blocked = postWidgetMessage(ok.store, "v1", "earbuds?", fixtureBrain, t0);
   assert.equal(blocked.status, 429);
   assert.match(blocked.error!, /200/);
   // another visitor unaffected; next day unaffected
-  assert.equal(postWidgetMessage(ok.store, "v2", "earbuds?", seedBrain, t0).status, 200);
-  assert.equal(postWidgetMessage(ok.store, "v1", "earbuds?", seedBrain, t0 + 86400_000).status, 200);
+  assert.equal(postWidgetMessage(ok.store, "v2", "earbuds?", fixtureBrain, t0).status, 200);
+  assert.equal(postWidgetMessage(ok.store, "v1", "earbuds?", fixtureBrain, t0 + 86400_000).status, 200);
 });
 
 test("shop cart totals: delivery, free-above, discount cap, stock cap", () => {
-  let cart = addToCart([], "p1", 1, seedBrain, "Black").cart;
-  let t = cartTotals(cart, seedBrain, "Dhaka", 500, "WELCOME");
-  assert.equal(cartTotals(cart, seedBrain, "Dhaka", 500).discount, 0); // no code, no public discount
+  let cart = addToCart([], "p1", 1, fixtureBrain, "Black").cart;
+  let t = cartTotals(cart, fixtureBrain, "Dhaka", 500, "WELCOME");
+  assert.equal(cartTotals(cart, fixtureBrain, "Dhaka", 500).discount, 0); // no code, no public discount
   assert.equal(t.subtotal, 1450);
   assert.equal(t.delivery, 60);
   assert.equal(t.discount, 100); // capped in code
   assert.equal(t.total, 1410);
-  cart = addToCart(cart, "p1", 1, seedBrain, "Black").cart; // 2 x 1450 = 2900, free Dhaka delivery
-  t = cartTotals(cart, seedBrain, "Dhaka");
+  cart = addToCart(cart, "p1", 1, fixtureBrain, "Black").cart; // 2 x 1450 = 2900, free Dhaka delivery
+  t = cartTotals(cart, fixtureBrain, "Dhaka");
   assert.equal(t.delivery, 0);
   assert.equal(t.total, 2900);
-  assert.equal(cartTotals(cart, seedBrain, "nowhere").total, null); // never guess
-  assert.match(addToCart([], "p2", 1, seedBrain).error!, /out of stock/);
-  const capped = addToCart([], "p4", 99, seedBrain, "M");
+  assert.equal(cartTotals(cart, fixtureBrain, "nowhere").total, null); // never guess
+  assert.match(addToCart([], "p2", 1, fixtureBrain).error!, /out of stock/);
+  const capped = addToCart([], "p4", 99, fixtureBrain, "M");
   assert.equal(capped.cart[0].qty, 12);
 });
 
 test("shop COD checkout validation, demo-labelled, payment gated", () => {
-  const cart = addToCart([], "p3", 2, seedBrain).cart;
-  assert.match(checkoutCod(cart, seedBrain, { name: "A", phone: "123", address: "Dhaka", zone: "Dhaka" }).error!, /mobile/);
-  assert.match(checkoutCod([], seedBrain, { name: "A", phone: "01712345678", address: "Dhaka", zone: "Dhaka" }).error!, /empty/);
-  const ok = checkoutCod(cart, seedBrain, { name: "Rahim", phone: "01712345678", address: "Mirpur, Dhaka", zone: "Dhaka" }, t0);
+  const cart = addToCart([], "p3", 2, fixtureBrain).cart;
+  assert.match(checkoutCod(cart, fixtureBrain, { name: "A", phone: "123", address: "Dhaka", zone: "Dhaka" }).error!, /mobile/);
+  assert.match(checkoutCod([], fixtureBrain, { name: "A", phone: "01712345678", address: "Dhaka", zone: "Dhaka" }).error!, /empty/);
+  const ok = checkoutCod(cart, fixtureBrain, { name: "Rahim", phone: "01712345678", address: "Mirpur, Dhaka", zone: "Dhaka" }, t0);
   assert.equal(ok.order!.totalBdt, 960); // 450x2 + 60
   assert.equal(ok.order!.demo, true);
   assert.match(ok.order!.payment, /not connected/);

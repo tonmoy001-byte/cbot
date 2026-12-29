@@ -22,7 +22,7 @@ export type SessionUser = {
 
 export async function registerOwner(input: { email: string; password: string; name?: string; shopName: string }) {
   const db = prisma();
-  if (!db) return { mode: "demo" as const, error: "not_configured" };
+  if (!db) return { mode: "not_configured" as const, error: "not_configured" };
   const email = normalizeEmail(input.email);
   if (!validEmail(email)) return { mode: "database" as const, error: "invalid_email" };
   if (!validPassword(input.password)) return { mode: "database" as const, error: "weak_password" };
@@ -47,7 +47,7 @@ export async function registerOwner(input: { email: string; password: string; na
 
 export async function login(input: { email: string; password: string }) {
   const db = prisma();
-  if (!db) return { mode: "demo" as const, error: "not_configured" };
+  if (!db) return { mode: "not_configured" as const, error: "not_configured" };
   const user = await db.user.findUnique({ where: { email: normalizeEmail(input.email) } });
   // Same error + same bcrypt cost for unknown email (no enumeration/timing).
   const ok = await verifyPassword(input.password, user?.passwordHash ?? DUMMY_HASH);
@@ -78,9 +78,25 @@ export async function sessionUser(token: string | null, workspaceSlug?: string):
     include: { user: { include: { memberships: { include: { workspace: true }, orderBy: { createdAt: "asc" } } } } },
   });
   if (!session || session.revokedAt || session.expiresAt < new Date()) return null;
+  // Bootstrap claim: the env-configured shop workspace (Messenger Page) is
+  // created by the webhook with no members. The first/only registered user
+  // claims it as OWNER; with multiple users nobody auto-claims (isolation).
+  const primarySlug = process.env.CBOT_WORKSPACE_SLUG?.trim() || "cbot-shop";
+  if (!session.user.memberships.some((m: { workspace: { slug: string } }) => m.workspace.slug === primarySlug)) {
+    const [primary, userCount] = await Promise.all([
+      db.workspace.findUnique({ where: { slug: primarySlug }, include: { memberships: true } }),
+      db.user.count(),
+    ]);
+    if (primary && primary.memberships.length === 0 && userCount === 1) {
+      await db.membership.create({ data: { userId: session.user.id, workspaceId: primary.id, role: "OWNER", onDuty: true } })
+        .catch(() => null);
+      return sessionUser(token, workspaceSlug);
+    }
+  }
   const membership = workspaceSlug
     ? session.user.memberships.find((m: { workspace: { slug: string } }) => m.workspace.slug === workspaceSlug)
-    : session.user.memberships[0];
+    : session.user.memberships.find((m: { workspace: { slug: string } }) => m.workspace.slug === primarySlug)
+      ?? session.user.memberships[0];
   if (!membership) return null; // not a member of that workspace: isolated
   return {
     userId: session.user.id, email: session.user.email, name: session.user.name,

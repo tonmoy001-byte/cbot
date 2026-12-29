@@ -8,11 +8,9 @@ import { databaseConfigured } from "@/lib/db";
 import { sessionUser, requireRole } from "@/lib/repo";
 import { sessionTokenFromCookie } from "@/lib/auth";
 export const dynamic = "force-dynamic";
-// Phase 9: real auth guard. With a database connected, platform admin
-// requires a session with ADMIN+ in its workspace. Demo mode (no DB)
-// stays open but labelled demo and only touches in-memory demo state.
+// Platform admin always requires a DB session with ADMIN+ in its workspace.
 async function guard(req: Request) {
-  if (!databaseConfigured()) return null;
+  if (!databaseConfigured()) return NextResponse.json({ error: "not_configured", detail: "Database is not connected." }, { status: 503 });
   const user = requireRole(await sessionUser(sessionTokenFromCookie(req.headers.get("cookie"))), "ADMIN");
   return user ? null : NextResponse.json({ error: "unauthorized", detail: "Login with ADMIN role required." }, { status: 401 });
 }
@@ -20,7 +18,6 @@ export async function GET(req: Request) {
   const denied = await guard(req); if (denied) return denied;
   const s = platformStore();
   return NextResponse.json({
-    demo: true,
     keys: s.keys.map(publicKey),
     webhooks: s.webhookEndpoints.map((e) => ({ id: e.id, url: e.url, events: e.events, active: e.active })),
     deliveries: s.webhookDeliveries.slice(0, 20),
@@ -40,7 +37,7 @@ export async function POST(req: Request) {
   if (action === "create-key") {
     const mode = body.mode === "live" ? "live" : "test";
     const r = createApiKey(s, mode);
-    return NextResponse.json("error" in r ? { error: r.error } : { key: r.plain, record: r.record, note: "Shown once. Stored hashed. Demo store resets on restart." }, { status: r.status });
+    return NextResponse.json("error" in r ? { error: r.error } : { key: r.plain, record: r.record, note: "Shown once. Stored hashed." }, { status: r.status });
   }
   if (action === "revoke-key") { const r = revokeApiKey(s, String(body.id ?? "")); return NextResponse.json(r, { status: r.status }); }
   if (action === "create-webhook") {
@@ -48,15 +45,15 @@ export async function POST(req: Request) {
     return NextResponse.json(r, { status: r.status });
   }
   if (action === "test-webhook") {
-    const deliveries = emitWebhook(s, "test.ping", { demo: true, note: "cbot test ping" });
+    const deliveries = emitWebhook(s, "test.ping", { test: true, note: "cbot test ping" });
     if (!deliveries.length) return NextResponse.json({ error: "No active endpoint subscribed to test.ping." }, { status: 400 });
-    const payload = JSON.stringify({ event: "test.ping", demo: true });
+    const payload = JSON.stringify({ event: "test.ping", test: true });
     const results = [];
     for (const d of deliveries) results.push(await deliverWebhook(s, d.id, payload));
     return NextResponse.json({ deliveries: results.map((r) => r.delivery), note: "Delivery env-gated; blocked = nothing sent." });
   }
   if (action === "toggle-duty") { const r = toggleOnDuty(s, String(body.id ?? "")); return NextResponse.json(r, { status: r.status }); }
   if (action === "start-call") { const r = await startCall(s, String(body.to ?? "")); return NextResponse.json(r, { status: r.status }); }
-  if (action === "audit-note") { audit(s, "demo-owner", "note", "dashboard", String(body.text ?? "demo note").slice(0, 200)); return NextResponse.json({ ok: true }); }
+  if (action === "audit-note") { audit(s, "owner", "note", "dashboard", String(body.text ?? "note").slice(0, 200)); return NextResponse.json({ ok: true }); }
   return NextResponse.json({ error: "Unknown action." }, { status: 400 });
 }

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {
   WINDOW_MS, addBooking, addLead, applyOptOut, computeAnalytics, courierHealth,
   createBroadcast, createConsignment, enroll, isOptOut, onCustomerReply,
-  onOrderPlaced, runDueBroadcasts, runDueFollowups, seedGrowth, segmentRecipients,
+  onOrderPlaced, runDueBroadcasts, runDueFollowups, fixtureGrowth, segmentRecipients,
   sendSms, testBroadcast, updateShipment,
 } from "../src/lib/growth";
 
@@ -11,7 +11,7 @@ const t0 = 1_700_000_000_000;
 const H = 3600_000;
 
 test("follow-up sends due step inside window, demo-labelled, then completes", () => {
-  const { state } = enroll(seedGrowth(t0), "cu1", "abandoned", t0);
+  const { state } = enroll(fixtureGrowth(t0), "cu1", "abandoned", t0);
   const early = runDueFollowups(state, t0 + 1 * H);
   assert.equal(early.sent, 0);
   const due = runDueFollowups(state, t0 + 2 * H);
@@ -24,7 +24,7 @@ test("follow-up sends due step inside window, demo-labelled, then completes", ()
 });
 
 test("window block: stale customer never gets cold follow-up", () => {
-  const { state } = enroll(seedGrowth(t0), "cu3", "abandoned", t0); // last msg 30h ago
+  const { state } = enroll(fixtureGrowth(t0), "cu3", "abandoned", t0); // last msg 30h ago
   const r = runDueFollowups(state, t0 + 2 * H);
   assert.equal(r.sent, 0);
   assert.equal(r.blocked, 1);
@@ -36,7 +36,7 @@ test("opt-out stops everything and excludes from segments", () => {
   assert.equal(isOptOut("STOP"), true);
   assert.equal(isOptOut("বন্ধ"), true);
   assert.equal(isOptOut("stop please send price"), false);
-  const { state } = enroll(seedGrowth(t0), "cu1", "unpaid", t0);
+  const { state } = enroll(fixtureGrowth(t0), "cu1", "unpaid", t0);
   const out = applyOptOut(state, "cu1");
   assert.equal(out.enrollments[0].status, "stopped");
   assert.equal(out.customers.find((c) => c.id === "cu1")!.optedOut, true);
@@ -46,7 +46,7 @@ test("opt-out stops everything and excludes from segments", () => {
 });
 
 test("sequence stops on reply and on order", () => {
-  let s = enroll(seedGrowth(t0), "cu1", "abandoned", t0).state;
+  let s = enroll(fixtureGrowth(t0), "cu1", "abandoned", t0).state;
   s = enroll(s, "cu2", "unpaid", t0).state;
   const replied = onCustomerReply(s, "cu1", t0 + H);
   assert.equal(replied.enrollments.find((e) => e.customerId === "cu1")!.status, "stopped");
@@ -54,13 +54,13 @@ test("sequence stops on reply and on order", () => {
   const ordered = onOrderPlaced(s, "cu2");
   assert.equal(ordered.enrollments.find((e) => e.customerId === "cu2")!.status, "stopped");
   // post-delivery sequence is not stopped by an order
-  let s2 = enroll(seedGrowth(t0), "cu2", "post-delivery", t0).state;
+  let s2 = enroll(fixtureGrowth(t0), "cu2", "post-delivery", t0).state;
   s2 = onOrderPlaced(s2, "cu2");
   assert.equal(s2.enrollments[0].status, "active");
 });
 
 test("broadcast segment: 23h window only, no cold outreach", () => {
-  const s = seedGrowth(t0);
+  const s = fixtureGrowth(t0);
   const seg = segmentRecipients(s, "recent-23h", t0);
   assert.deepEqual(seg.recipients.map((c) => c.id).sort(), ["cu1", "cu2"]); // cu3 stale, cu4 opted out
   assert.equal(seg.excluded, 2);
@@ -79,14 +79,14 @@ test("broadcast segment: 23h window only, no cold outreach", () => {
 });
 
 test("broadcast re-checks window at send time", () => {
-  const r = createBroadcast(seedGrowth(t0), { title: "Offer", message: "Hi", segment: "recent-23h", scheduledAt: t0 + 22 * H }, t0);
+  const r = createBroadcast(fixtureGrowth(t0), { title: "Offer", message: "Hi", segment: "recent-23h", scheduledAt: t0 + 22 * H }, t0);
   assert.equal(r.broadcast!.recipientIds.length, 1); // only cu1 still in window at +22h
   const sent = runDueBroadcasts(testBroadcast(r.state, r.broadcast!.id, "owner", t0).state, t0 + 30 * H);
   assert.equal(sent.state.broadcasts[0].status, "blocked");
 });
 
 test("leads and bookings validation, human-confirmed booking", () => {
-  const s = seedGrowth(t0);
+  const s = fixtureGrowth(t0);
   assert.equal(addLead(s, { name: "X", phone: "123", interest: "Earbuds" }, t0).error !== undefined, true);
   const ok = addLead(s, { name: "Test", phone: "01712345678", interest: "Earbuds" }, t0);
   assert.equal(ok.state.leads[0].status, "new");
@@ -115,7 +115,7 @@ test("courier and SMS not_configured, fetch never called", async () => {
 });
 
 test("delivered shipment enrolls post-delivery + review", () => {
-  const s = seedGrowth(t0);
+  const s = fixtureGrowth(t0);
   const next = updateShipment(s, "SH-1", "delivered", t0);
   assert.equal(next.shipments[0].status, "delivered");
   assert.deepEqual(next.enrollments.map((e) => e.kind).sort(), ["post-delivery", "review"]);

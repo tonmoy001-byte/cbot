@@ -22,7 +22,7 @@ export type Outbound =
   | { kind: "cards"; cards: OutCard[]; free: boolean; source: string; delayMs?: number }
   | { kind: "quick-replies"; text: string; replies: { title: string; payload: string }[]; free: boolean; source: string; delayMs?: number };
 
-export const seedWelcome: WelcomeConfig = {
+export const defaultWelcome: WelcomeConfig = {
   enabled: true,
   trigger: "first-message",
   steps: [
@@ -35,7 +35,7 @@ export const seedWelcome: WelcomeConfig = {
     { id: "w4", kind: "video", title: "Product video", enabled: false, delayMs: 600, url: "",
       body: "Product video ekhane ashbe — public https video URL din, tarpor on korun." },
     { id: "w5", kind: "product-cards", title: "Best sellers", enabled: true, delayMs: 600,
-      body: "Amader best seller gula:", productIds: ["p1", "p3", "p4"] },
+      body: "Amader best seller gula:", productIds: [] },
     { id: "w6", kind: "category-buttons", title: "Category buttons", enabled: true, delayMs: 400,
       body: "Kon category dekhben?" },
   ],
@@ -51,7 +51,7 @@ export const isHttpsUrl = (u?: string) => httpsUrl(u) !== null;
 export function normalizeWelcome(raw: unknown): WelcomeConfig {
   const r = (raw && typeof raw === "object" ? raw : {}) as Partial<WelcomeConfig>;
   const kinds: StepKind[] = ["text", "image", "video", "audio", "product-cards", "category-buttons"];
-  const steps = (Array.isArray(r.steps) ? r.steps : seedWelcome.steps).slice(0, 12).map((s, i) => {
+  const steps = (Array.isArray(r.steps) ? r.steps : defaultWelcome.steps).slice(0, 12).map((s, i) => {
     const x = (s ?? {}) as Partial<SequenceStep>;
     return {
       id: String(x.id ?? `w${i + 1}`).slice(0, 40),

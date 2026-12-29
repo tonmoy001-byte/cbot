@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  addPurchase, audit, authenticate, createApiKey, createPlatformStore,
+  addPurchase, audit, authenticate, createApiKey, fixturePlatformStore,
   createWebhookEndpoint, deliverWebhook, emitWebhook, handleApi, handleMcp,
   inventorySummary, onDutyAgents, openApiSpec, revokeApiKey, signWebhook,
   startCall, toggleOnDuty, transferStock, verifyAuditChain,
@@ -11,7 +11,7 @@ import {
 const t0 = 1_700_000_000_000;
 const noFetch: FetchFn = async () => { throw new Error("fetch must not be called when gated"); };
 function keyed() {
-  const store = createPlatformStore(t0);
+  const store = fixturePlatformStore(t0);
   const created = createApiKey(store, "test", ["read", "write"], t0, {});
   assert.ok("plain" in created);
   return { store, plain: (created as { plain: string }).plain };
@@ -19,11 +19,11 @@ function keyed() {
 const q = (s = "") => new URLSearchParams(s);
 
 test("api keys: hashed storage, shown once, live gated, revoke blocks auth", () => {
-  const store = createPlatformStore(t0);
+  const store = fixturePlatformStore(t0);
   const live = createApiKey(store, "live", ["read"], t0, {});
   assert.equal(live.status, 403);
   const { plain } = keyed();
-  const s2 = createPlatformStore(t0);
+  const s2 = fixturePlatformStore(t0);
   const c = createApiKey(s2, "test", ["read"], t0, {}) as { plain: string; record: { id: string } };
   assert.match(c.plain, /^ak_test_/);
   assert.equal(JSON.stringify(s2.keys).includes(c.plain), false); // hash only
@@ -94,7 +94,7 @@ test("idempotency: replay same body once, conflict on different body", () => {
 });
 
 test("webhooks: https validation, HMAC sign/verify, gated delivery, retry log", async () => {
-  const store = createPlatformStore(t0);
+  const store = fixturePlatformStore(t0);
   assert.equal(createWebhookEndpoint(store, "http://example.com/hook", ["order.created"], t0).status, 400);
   const created = createWebhookEndpoint(store, "https://example.com/hook", ["order.created", "test.ping"], t0);
   assert.equal(created.status, 201);
@@ -130,7 +130,7 @@ test("MCP: auth required, tools/list, tools/call, unknown tool/method", () => {
 });
 
 test("audit hash chain verifies and detects tamper", () => {
-  const store = createPlatformStore(t0);
+  const store = fixturePlatformStore(t0);
   audit(store, "owner", "a", "x", "one", t0);
   audit(store, "owner", "b", "y", "two", t0 + 1);
   assert.equal(verifyAuditChain(store.audit), true);
@@ -139,7 +139,7 @@ test("audit hash chain verifies and detects tamper", () => {
 });
 
 test("team on-duty + call desk gated, no fake call", async () => {
-  const store = createPlatformStore(t0);
+  const store = fixturePlatformStore(t0);
   assert.deepEqual(onDutyAgents(store).map((m) => m.id), ["tm1", "tm2"]);
   toggleOnDuty(store, "tm2", t0);
   assert.deepEqual(onDutyAgents(store).map((m) => m.id), ["tm1"]);
@@ -150,7 +150,7 @@ test("team on-duty + call desk gated, no fake call", async () => {
 });
 
 test("inventory maths: purchase stock, transfer guard, profit summary", () => {
-  const store = createPlatformStore(t0);
+  const store = fixturePlatformStore(t0);
   const before = inventorySummary(store);
   assert.equal(before.revenueBdt, 1510);
   const bad = addPurchase(store, { supplierId: "nope", productId: "p1", qty: 1, unitCostBdt: 1, place: "Main shop" }, t0);

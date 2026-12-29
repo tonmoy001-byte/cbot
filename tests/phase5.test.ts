@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { seedEngine } from "../src/lib/conversation";
+import { fixtureEngine } from "../src/lib/conversation";
 import {
   BkashAdapter, ManualQrAdapter, checkLowBalance, confirmTopup, createTopup,
   expireTopups, expireTrial, failTopup, getPaymentConfig, invoiceFor,
@@ -13,9 +13,9 @@ test("packs 1000/2000/5000/10000 + custom min 1000, terms gate, intent grants no
   assert.equal(validatePack(999) !== null, true);
   assert.equal(validatePack(100001) !== null, true);
   assert.equal(validatePack(1000), null);
-  assert.match(createTopup(seedEngine(t0), 1000, "manual-qr", t0).error!, /Terms gate/);
+  assert.match(createTopup(fixtureEngine(t0), 1000, "manual-qr", t0).error!, /Terms gate/);
   assert.equal(validatePack(10000), null);
-  const r = createTopup(seedEngine(t0), 1000, "manual-qr", t0, { termsAccepted: true });
+  const r = createTopup(fixtureEngine(t0), 1000, "manual-qr", t0, { termsAccepted: true });
   assert.equal(r.topup!.credits, 1000);
   assert.equal(r.topup!.amountBdt, 1000);
   assert.equal(r.topup!.status, "pending");
@@ -24,7 +24,7 @@ test("packs 1000/2000/5000/10000 + custom min 1000, terms gate, intent grants no
 });
 
 test("paid confirm grants once, duplicate callback idempotent", () => {
-  const { state, topup } = createTopup(seedEngine(t0), 1000, "manual-qr", t0, { termsAccepted: true });
+  const { state, topup } = createTopup(fixtureEngine(t0), 1000, "manual-qr", t0, { termsAccepted: true });
   const r1 = confirmTopup(state, topup!.id, { amountBdt: 1000, providerRef: "TRX1" }, t0 + 1000);
   assert.equal(r1.granted, true);
   assert.equal(r1.state.credits, 1050);
@@ -38,7 +38,7 @@ test("paid confirm grants once, duplicate callback idempotent", () => {
 });
 
 test("amount mismatch and missing reference rejected, no grant", () => {
-  const { state, topup } = createTopup(seedEngine(t0), 1000, "manual-qr", t0, { termsAccepted: true });
+  const { state, topup } = createTopup(fixtureEngine(t0), 1000, "manual-qr", t0, { termsAccepted: true });
   const bad = confirmTopup(state, topup!.id, { amountBdt: 200, providerRef: "TRX2" }, t0 + 1000);
   assert.equal(bad.granted, false);
   assert.match(bad.error!, /mismatch/);
@@ -49,12 +49,12 @@ test("amount mismatch and missing reference rejected, no grant", () => {
 });
 
 test("expired and failed top-ups never grant", () => {
-  const a = createTopup(seedEngine(t0), 1000, "manual-qr", t0, { termsAccepted: true });
+  const a = createTopup(fixtureEngine(t0), 1000, "manual-qr", t0, { termsAccepted: true });
   const late = confirmTopup(a.state, a.topup!.id, { amountBdt: 1000, providerRef: "X" }, t0 + TOPUP_TTL_MS + 1);
   assert.equal(late.granted, false);
   assert.equal(late.state.topups![0].status, "expired");
   assert.equal(late.state.credits, 50);
-  const b = createTopup(seedEngine(t0), 1000, "bkash", t0, { termsAccepted: true });
+  const b = createTopup(fixtureEngine(t0), 1000, "bkash", t0, { termsAccepted: true });
   const failed = failTopup(b.state, b.topup!.id, "cancelled", t0 + 1000);
   const r = confirmTopup(failed, b.topup!.id, { amountBdt: 1000, providerRef: "X" }, t0 + 2000);
   assert.equal(r.granted, false);
@@ -64,7 +64,7 @@ test("expired and failed top-ups never grant", () => {
 });
 
 test("trial expiry stops assistant, paid top-up reactivates", () => {
-  const s = expireTrial({ ...seedEngine(t0), trialDaysLeft: 0 }, t0);
+  const s = expireTrial({ ...fixtureEngine(t0), trialDaysLeft: 0 }, t0);
   assert.equal(s.assistantStopped, true);
   assert.equal(s.credits, 50);
   const { state, topup } = createTopup(s, 1000, "manual-qr", t0, { termsAccepted: true });
@@ -78,7 +78,7 @@ test("trial expiry stops assistant, paid top-up reactivates", () => {
 });
 
 test("low balance alert once, resets after top-up", () => {
-  let s = checkLowBalance({ ...seedEngine(t0), credits: 15 }, t0);
+  let s = checkLowBalance({ ...fixtureEngine(t0), credits: 15 }, t0);
   assert.equal(s.feed[0].kind, "notification");
   assert.match(s.feed[0].text, /Low balance/);
   const feedLen = s.feed.length;
@@ -90,7 +90,7 @@ test("low balance alert once, resets after top-up", () => {
 });
 
 test("usage CSV signed deltas + escaping, invoice honest", () => {
-  const { state, topup } = createTopup(seedEngine(t0), 1000, "manual-qr", t0, { termsAccepted: true });
+  const { state, topup } = createTopup(fixtureEngine(t0), 1000, "manual-qr", t0, { termsAccepted: true });
   assert.match(invoiceFor(topup!).note, /Not paid yet/);
   const r = confirmTopup(state, topup!.id, { amountBdt: 1000, providerRef: 'A"B' }, t0 + 1000);
   const csv = usageCsv(r.state.ledger);
@@ -106,7 +106,7 @@ test("bkash/manual not_configured without env, fetch never called", async () => 
   let calls = 0;
   const fetchFn = async () => { calls++; throw new Error("must not fetch"); };
   const cfg = getPaymentConfig({});
-  const { topup } = createTopup(seedEngine(t0), 1000, "bkash", t0, { termsAccepted: true });
+  const { topup } = createTopup(fixtureEngine(t0), 1000, "bkash", t0, { termsAccepted: true });
   const bkash = new BkashAdapter(cfg, fetchFn as never);
   assert.equal((await bkash.createPayment(topup!)).error, "not_configured");
   assert.equal((await bkash.verifyPayment(topup!, { paymentId: "p1" })).error, "not_configured");
@@ -123,7 +123,7 @@ test("bkash adapter injected fetch: create + verify amount/invoice", async () =>
     BKASH_MERCHANT_USERNAME: "u", BKASH_MERCHANT_PASSWORD: "p",
     BKASH_APP_KEY: "k", BKASH_APP_SECRET: "s", BKASH_CALLBACK_URL: "https://example.com/cb",
   });
-  const { topup } = createTopup(seedEngine(t0), 1000, "bkash", t0, { termsAccepted: true });
+  const { topup } = createTopup(fixtureEngine(t0), 1000, "bkash", t0, { termsAccepted: true });
   const okFetch = async (url: string) => ({
     ok: true, status: 200,
     json: async () => url.includes("/token/grant") ? { id_token: "tok" }

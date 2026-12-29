@@ -2,8 +2,8 @@ import test from "node:test"; import assert from "node:assert/strict";
 import * as C from "../src/lib/complete";
 import * as G from "../src/lib/gaps";
 import { Dedupe, handleMetaEvent, type ChannelAdapter, type MetaEvent } from "../src/lib/meta";
-import { seedEngine } from "../src/lib/conversation";
-import { callConfig, createApiKey, createPlatformStore, handleApi, inventorySummary, recordCallOutcome, startCall } from "../src/lib/platform";
+import { fixtureEngine } from "../src/lib/conversation";
+import { callConfig, createApiKey, fixturePlatformStore, handleApi, inventorySummary, recordCallOutcome, startCall } from "../src/lib/platform";
 import { navGroups } from "../src/lib/seed";
 const now = new Date("2026-12-28T10:00:00").getTime();
 const adapter = (log: string[]): ChannelAdapter => ({
@@ -35,21 +35,21 @@ test("sales reporting switch + future reject + caller helper", () => {
 test("handleMetaEvent enforces messenger/comments/memory/leads + wrong page", async () => {
   const log: string[] = []; const leads: unknown[] = [];
   const off = { ...C.defaultChannel("page1"), messenger: false };
-  let r = await handleMetaEvent(msg(), { engine: seedEngine(now), adapter: adapter(log), dedupe: new Dedupe(), channel: off, flushNow: true, now });
+  let r = await handleMetaEvent(msg(), { engine: fixtureEngine(now), adapter: adapter(log), dedupe: new Dedupe(), channel: off, flushNow: true, now });
   assert.equal(r.action, "ignored_messenger_off"); assert.equal(log.length, 0);
-  r = await handleMetaEvent(msg({ pageId: "other" }), { engine: seedEngine(now), adapter: adapter(log), dedupe: new Dedupe(), expectedPageId: "page1", flushNow: true, now });
+  r = await handleMetaEvent(msg({ pageId: "other" }), { engine: fixtureEngine(now), adapter: adapter(log), dedupe: new Dedupe(), expectedPageId: "page1", flushNow: true, now });
   assert.equal(r.action, "rejected_wrong_page");
   const comment = msg({ kind: "comment", commentId: "c1", postId: "post1", commentText: "price please", text: undefined });
-  r = await handleMetaEvent(comment, { engine: seedEngine(now), adapter: adapter(log), dedupe: new Dedupe(), channel: { ...C.defaultChannel("page1"), comments: false }, now });
+  r = await handleMetaEvent(comment, { engine: fixtureEngine(now), adapter: adapter(log), dedupe: new Dedupe(), channel: { ...C.defaultChannel("page1"), comments: false }, now });
   assert.equal(r.action, "comment_off_channel");
   // base.keywordPrivate honoured + lead callback only when salesLeads on
   const rules = { keywordPrivate: ["offer"], hideWords: [], autoReplyText: "pub", privateText: "priv" };
   r = await handleMetaEvent({ ...comment, commentText: "offer ache?", providerMessageId: "cx1" },
-    { engine: seedEngine(now), adapter: adapter(log), dedupe: new Dedupe(), commentRules: rules,
+    { engine: fixtureEngine(now), adapter: adapter(log), dedupe: new Dedupe(), commentRules: rules,
       channel: { ...C.defaultChannel("page1"), salesLeads: true }, onLead: (l) => leads.push(l), now });
   assert.equal(r.action, "comment_private-reply_lead"); assert.equal(leads.length, 1); assert.ok(r.lead);
   // memory off drops prior turns
-  const eng = seedEngine(now);
+  const eng = fixtureEngine(now);
   r = await handleMetaEvent(msg({ text: "hi" }), { engine: eng, adapter: adapter(log), dedupe: new Dedupe(), channel: { ...C.defaultChannel("page1"), memory: false }, flushNow: true, now });
   const conv = r.engine.conversations.find((c) => c.id === "meta-psid1")!;
   assert.ok(conv.messages.every((m) => m.at >= now));
@@ -71,7 +71,7 @@ test("call tasks, queues, outcome, canCall/on-duty in startCall, TELEPHONY env",
     const done = G.completeCallTask([created.task], created.task.id, "callback", { now });
     assert.ok(done.ok); if (done.ok) assert.equal(done.tasks.filter((t) => !t.outcome).length, 1); // re-queued
   }
-  const store = createPlatformStore(now);
+  const store = fixturePlatformStore(now);
   assert.equal(callConfig({ TELEPHONY_PROVIDER: "x", TELEPHONY_API_KEY: "k", TELEPHONY_FROM_NUMBER: "01" }).configured, true);
   const noFetch = async () => { throw new Error("must not fetch"); };
   assert.equal((await startCall(store, "01712345678", {}, noFetch, now, { role: "viewer", onDuty: true })).status, 403);
@@ -158,7 +158,7 @@ test("inventory stock value at cost, COGS, purchase/transfer API, stock-notify c
   assert.equal(cap.ok, true);
   assert.equal(C.captureStockNotify(cap.list, { productId: "p1", phone: "01700000001" }, now).deduped, true);
   assert.equal(C.captureStockNotify([], { productId: "p1", phone: "123" }, now).ok, false);
-  const store = createPlatformStore(now);
+  const store = fixturePlatformStore(now);
   const key = createApiKey(store, "test", ["read", "write"], now, {});
   assert.ok("plain" in key);
   const auth = { authorization: `Bearer ${"plain" in key ? key.plain : ""}` };

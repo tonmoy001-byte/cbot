@@ -16,7 +16,7 @@ export default async function PayPage({ params, searchParams }:
   const view = payerView(links, id, token ?? "");
   const card = "mx-auto mt-10 w-full max-w-lg rounded-3xl border border-line bg-card p-6";
   if (!view) return <main className={card}><h1 className="text-2xl font-black">Payment link not found</h1>
-    <p className="mt-2 text-sm text-muted">This link is invalid, or the server restarted (demo store is in-memory). Ask the shop for a new link. Nothing was charged.</p></main>;
+    <p className="mt-2 text-sm text-muted">This link is invalid or expired. Ask the shop for a new link. Nothing was charged.</p></main>;
   const link = links.find((l) => l.id === id)!;
   const cfg = getPaymentConfig();
   const intent = view.payable ? createBanglaQrIntent(link,

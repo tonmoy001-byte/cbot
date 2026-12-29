@@ -15,7 +15,7 @@ export async function POST(req: Request) {
   }).catch(() => null);
   if (!r) return NextResponse.json({ error: "register_failed", detail: "Database unavailable. Try again later." }, { status: 503 });
   if (!("session" in r) || !r.session)
-    return NextResponse.json({ mode: r.mode, error: r.error }, { status: r.mode === "demo" ? 503 : 400 });
+    return NextResponse.json({ mode: r.mode, error: r.error }, { status: r.mode === "not_configured" ? 503 : 400 });
   const res = NextResponse.json({ mode: r.mode, workspaceSlug: r.workspaceSlug });
   res.headers.set("Set-Cookie", sessionCookie(r.session.token, r.session.expiresAt));
   return res;

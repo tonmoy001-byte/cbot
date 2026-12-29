@@ -3,7 +3,7 @@ import { MCP_TOOLS, handleMcp } from "@/lib/platform";
 import { platformStore } from "@/lib/platform-server";
 export const dynamic = "force-dynamic";
 export function GET() {
-  return NextResponse.json({ name: "cbot MCP (demo)", transport: "HTTP JSON-RPC POST /api/mcp", auth: "Bearer ak_test_… key required", tools: MCP_TOOLS.map((t) => t.name) });
+  return NextResponse.json({ name: "cbot MCP", transport: "HTTP JSON-RPC POST /api/mcp", auth: "Bearer ak_test_… key required", tools: MCP_TOOLS.map((t) => t.name) });
 }
 export async function POST(req: Request) {
   const len = Number(req.headers.get("content-length") ?? 0);

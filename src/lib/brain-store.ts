@@ -1,20 +1,20 @@
-import { seedBrain, slugify, type Brain, type IndexLedgerLine, type LeadCapture, type UnknownRecord } from "./catalog";
+import { emptyBrain, slugify, type Brain, type IndexLedgerLine, type LeadCapture, type UnknownRecord } from "./catalog";
 
 /**
- * Single shared brain for server surfaces (widget, orders API, shop, landing).
- * In-memory until DB turn-on (documented demo): dashboard edits POST here via
- * /api/orders {action:"brain"} and every server surface reads the same copy.
+ * Brain payload sanitizer + public snapshot. Real brain rows live in DB
+ * (brain-db.ts, workspace-scoped); this in-memory copy is only a last-resort
+ * empty state when no database is configured — never demo data.
  * Input is bounded/sanitized — never trust a posted brain wholesale.
  */
 const g = globalThis as unknown as { __cbotBrain?: Brain };
 const clone = (b: Brain): Brain => JSON.parse(JSON.stringify(b)) as Brain;
 
 export function getBrain(): Brain {
-  g.__cbotBrain ??= clone(seedBrain);
+  g.__cbotBrain ??= clone(emptyBrain);
   return g.__cbotBrain;
 }
 export function resetBrain(): Brain {
-  g.__cbotBrain = clone(seedBrain);
+  g.__cbotBrain = clone(emptyBrain);
   return g.__cbotBrain;
 }
 
@@ -70,7 +70,7 @@ export function normalizeBrain(raw: unknown): Brain | null {
     instructions: r.instructions ? str(r.instructions, 4000) : undefined,
     instructionExamples: arr<Record<string, unknown>>(r.instructionExamples, 50)
       .map((e) => ({ customer: str(e.customer, 500), reply: str(e.reply, 2000) })).filter((e) => e.customer && e.reply),
-    shop: r.shop ? { open: r.shop.open !== false, slug: slugify(str(r.shop.slug, 80)) || "demo-gadget-house", name: str(r.shop.name, 120) || "Demo Gadget House" } : clone(seedBrain).shop,
+    shop: r.shop ? { open: r.shop.open !== false, slug: slugify(str(r.shop.slug, 80)), name: str(r.shop.name, 120) } : clone(emptyBrain).shop,
     widget: { allowedDomains: arr<string>(r.widget?.allowedDomains, 50).map((d) => str(d, 120).toLowerCase().replace(/^https?:\/\//, "").split("/")[0]).filter(Boolean) },
     autoSuggest: r.autoSuggest !== false,
     bannedPhones: arr<string>(r.bannedPhones, 500).map((p) => str(p, 20)),
@@ -78,8 +78,6 @@ export function normalizeBrain(raw: unknown): Brain | null {
     leads: arr<LeadCapture>(r.leads, 1000),
     indexLedger: arr<IndexLedgerLine>(r.indexLedger, 50),
   };
-  if (!brain.categories.length) brain.categories = clone(seedBrain).categories;
-  if (!brain.delivery.length) brain.delivery = clone(seedBrain).delivery;
   return brain;
 }
 

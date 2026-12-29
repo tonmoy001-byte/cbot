@@ -11,18 +11,18 @@ import {
   markNotificationDone, markReminderSent, matchCandidates, matchWithAi, moveLead,
   permissionFor, proposeBooking, proposeCopilotWrite, publishAnnouncement, recordBroadcastTestSend,
   recordInterest, rejectCopilotWrite, removeKnowledge, reopenLead, rewriteWithAi, searchKnowledge,
-  seedOps2, selectCourierOrders, stopInterest, submitFeedback, testKnowledge, triageFeedback,
+  fixtureOps2, selectCourierOrders, stopInterest, submitFeedback, testKnowledge, triageFeedback,
   uploadKnowledge, verifyAdvance, courierLabels, type Ops2State,
 } from "../src/lib/ops2";
 
 const T0 = Date.UTC(2026, 11, 28, 4, 0, 0); // fixed clock
-const empty = (): Ops2State => ({ ...seedOps2(T0), notifications: [], courierOrders: [],
+const empty = (): Ops2State => ({ ...fixtureOps2(T0), notifications: [], courierOrders: [],
   courierSelection: [], exportBatches: [], interests: [], broadcasts: [], leads: [],
   bookings: [], knowledge: [], announcements: [], feedback: [], copilotProposals: [] });
 
 // --------------------------------------------------------- notifications
 test("notifications: who/why/waiting, SLA breach sorts first, assign, mark-done", () => {
-  const s0 = seedOps2(T0);
+  const s0 = fixtureOps2(T0);
   const q = actionQueue(s0, T0);
   assert.equal(q.length, 2);
   assert.equal(q[0].why, "payment-verify"); // urgent, 20m waiting > 15m SLA
@@ -53,7 +53,7 @@ test("notifications: who/why/waiting, SLA breach sorts first, assign, mark-done"
 
 // --------------------------------------------------------------- courier
 test("courier: bulk selection skips locked, labels, export-handoff lock, CSV", () => {
-  let s = seedOps2(T0);
+  let s = fixtureOps2(T0);
   const sel = selectCourierOrders(s, ["ORD-DEMO-1", "ORD-DEMO-2", "NOPE"]);
   assert.deepEqual(sel.selected, ["ORD-DEMO-1", "ORD-DEMO-2"]);
   assert.deepEqual(sel.skipped, [{ id: "NOPE", reason: "not_found" }]);
@@ -237,7 +237,7 @@ test("knowledge: upload text chunked+indexed, search, test-search, remove", () =
   s = removeKnowledge(s, doc.id).state;
   assert.equal(searchKnowledge(s, "delivery").length, 0);
   // seeded doc answers the demo question
-  assert.equal(testKnowledge(seedOps2(T0), "outside Dhaka delivery taka").pass, true);
+  assert.equal(testKnowledge(fixtureOps2(T0), "outside Dhaka delivery taka").pass, true);
 });
 
 // ------------------------------------------------------------- analytics
@@ -276,7 +276,7 @@ test("analytics: peak hour, resolved-alone, first-reply, agent vs team", () => {
 // ------------------------------------------------------------------ team
 test("team: 5 presets, per-module view/act, member overrides win", () => {
   assert.deepEqual(TEAM_PRESETS, ["owner", "manager", "agent", "marketer", "viewer"]);
-  const s = seedOps2(T0);
+  const s = fixtureOps2(T0);
   const [owner, manager, agent, marketer, viewer] = s.team;
   assert.ok(Object.values(PRESET_PERMISSIONS.owner).every((p) => p === "act"));
   assert.equal(can(manager, "team", "act"), false);
@@ -297,7 +297,7 @@ test("team: 5 presets, per-module view/act, member overrides win", () => {
 
 // ----------------------------------------------- announcements / feedback
 test("announcements window/audience + feedback rating/summary/triage", () => {
-  let s = seedOps2(T0);
+  let s = fixtureOps2(T0);
   assert.equal(activeAnnouncements(s, T0, "customers").length, 1);
   assert.equal(activeAnnouncements(s, T0, "team").length, 0); // seeded one is customers-only
   const draft = createAnnouncement(s, { title: "Later", body: "Starts tomorrow", audience: "team",
@@ -323,7 +323,7 @@ test("announcements window/audience + feedback rating/summary/triage", () => {
 
 // --------------------------------------------------------------- copilot
 test("copilot: propose -> confirm -> apply only; read answers; expiry/reject", () => {
-  const s0 = seedOps2(T0);
+  const s0 = fixtureOps2(T0);
   const target = actionQueue(s0, T0)[0];
   const proposed = proposeCopilotWrite(s0,
     { kind: "assign-notification", notificationId: target.id, assigneeId: s0.team[2].id }, T0);

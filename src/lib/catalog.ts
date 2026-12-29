@@ -12,7 +12,8 @@ export type Brain = { products: Product[]; categories: string[]; knowledge: Know
   shop?: { open: boolean; slug: string; name: string }; widget?: { allowedDomains: string[] };
   autoSuggest?: boolean; bannedPhones?: string[]; unknowns?: UnknownRecord[]; leads?: LeadCapture[]; indexLedger?: IndexLedgerLine[] };
 
-export const seedBrain: Brain = {
+/** Test fixture only — never used as runtime/app data. */
+export const fixtureBrain: Brain = {
   categories: ["Audio", "Charging", "Apparel", "Accessories"],
   products: [
     { id: "p1", sku: "DEMO-001", name: "Wireless earbuds (demo)", aliases: ["earbuds", "earbud", "ইয়ারবাড"], category: "Audio", priceBdt: 1450, stock: 18, variants: [{ label: "Black", stock: 10 }, { label: "White", stock: 8 }], photoLabel: "EB", slug: "wireless-earbuds", status: "live", description: "Demo wireless earbuds." },
@@ -36,6 +37,14 @@ export const seedBrain: Brain = {
   offers: [{ id: "o1", code: "WELCOME", maxDiscountBdt: 100, active: true, allowedCodes: [] }],
   instructions: "Answer only from catalog/knowledge. Disclose AI. Never invent price, discount or stock.",
   instructionExamples: [], shop: { open: true, slug: "demo-gadget-house", name: "Demo Gadget House" },
+  widget: { allowedDomains: [] }, autoSuggest: true, bannedPhones: [], unknowns: [], leads: [], indexLedger: [],
+};
+
+/** Runtime default: no products, no policies, no invented shop facts. Owner adds real data in dashboard (DB). */
+export const emptyBrain: Brain = {
+  categories: [], products: [], knowledge: [], savedReplies: [], delivery: [], offers: [],
+  instructions: "Answer only from catalog/knowledge. Disclose AI. Never invent price, discount or stock.",
+  instructionExamples: [], shop: { open: true, slug: "", name: "" },
   widget: { allowedDomains: [] }, autoSuggest: true, bannedPhones: [], unknowns: [], leads: [], indexLedger: [],
 };
 

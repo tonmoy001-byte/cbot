@@ -1,9 +1,9 @@
 // Phase 8 platform: public API, webhooks, MCP, audit, team/call desk,
-// inventory depth. Demo in-memory store until DB/auth phase. Keys are
+// inventory depth. Keys are
 // stored only as SHA-256 hashes. Nothing real is sent without env gates.
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { seedBrain } from "./catalog";
-import { seedGrowth } from "./growth";
+import { fixtureBrain } from "./catalog";
+import { fixtureGrowth } from "./growth";
 import { canCall, completeCallTask, createCallTask, type CallOutcome, type CallTask } from "./gaps";
 import { captureStockNotify, cogsBdt, stockValueAtCost, type StockNotify } from "./complete";
 
@@ -55,11 +55,20 @@ export type PlatformStore = {
   callTasks: CallTask[]; stockNotifies: StockNotify[];
 };
 
+/** Runtime store: empty until real workspace data is loaded. No demo rows. */
 export function createPlatformStore(now = Date.now()): PlatformStore {
-  const growth = seedGrowth(now);
+  void now;
+  return { keys: [], products: [], orders: [], customers: [], conversations: [], leads: [], bookings: [],
+    idempotency: {}, rate: {}, audit: [], webhookEndpoints: [], webhookDeliveries: [], team: [], calls: [],
+    suppliers: [], purchases: [], expenses: [], places: [], stockLevels: [], callTasks: [], stockNotifies: [] };
+}
+
+/** Test fixture only — never used as runtime/app data. */
+export function fixturePlatformStore(now = Date.now()): PlatformStore {
+  const growth = fixtureGrowth(now);
   return {
     keys: [],
-    products: seedBrain.products.map((p) => ({ id: p.id, sku: p.sku, name: p.name, priceBdt: p.priceBdt, stock: p.stock, category: p.category, mode: "test" as const })),
+    products: fixtureBrain.products.map((p) => ({ id: p.id, sku: p.sku, name: p.name, priceBdt: p.priceBdt, stock: p.stock, category: p.category, mode: "test" as const })),
     orders: [{ id: "ORD-DEMO-1", customer: "Fatema (demo)", phone: "01700000002", totalBdt: 1510, status: "shipped", items: [{ sku: "DEMO-001", qty: 1 }], mode: "test", at: now - 3600_000, demo: true }],
     customers: growth.customers.map((c) => ({ id: c.id, name: c.name, phone: c.phone, totalOrders: c.totalOrders, mode: "test" as const })),
     conversations: [
@@ -80,7 +89,7 @@ export function createPlatformStore(now = Date.now()): PlatformStore {
     purchases: [], expenses: [{ id: "exp1", label: "Demo packaging", amountBdt: 300, at: now - 86400_000 }],
     places: ["Main shop", "Warehouse"],
     callTasks: [], stockNotifies: [],
-    stockLevels: seedBrain.products.flatMap((p) => [
+    stockLevels: fixtureBrain.products.flatMap((p) => [
       { productId: p.id, place: "Main shop", qty: p.stock, reorderAt: 5 },
       { productId: p.id, place: "Warehouse", qty: 0, reorderAt: 0 },
     ]),

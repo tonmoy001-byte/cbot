@@ -5,7 +5,8 @@ import {
   Dedupe, MetaChannelAdapter, commentDecision, getMetaConfig, handleMetaEvent,
   metaHealth, parseWebhook, verifySignature, verifyWebhookChallenge, within24hWindow,
 } from "../src/lib/meta";
-import { seedEngine } from "../src/lib/conversation";
+import { fixtureEngine } from "../src/lib/conversation";
+import { fixtureBrain } from "../src/lib/catalog";
 
 const sign = (body: string, secret: string) => "sha256=" + createHmac("sha256", secret).update(body).digest("hex");
 
@@ -95,13 +96,13 @@ test("handler: message wires into engine, reply attempt not_configured, duplicat
   const ev = parseWebhook({ entry: [{ id: "page1", messaging: [
     { sender: { id: "u99" }, timestamp: Date.now(), message: { mid: "mm1", text: "earbuds dam koto?" } },
   ] }] })[0];
-  const r = await handleMetaEvent(ev, { engine: seedEngine(), adapter, dedupe, flushNow: true });
+  const r = await handleMetaEvent(ev, { engine: fixtureEngine(), brain: fixtureBrain, adapter, dedupe, flushNow: true });
   assert.equal(r.action, "reply_not_configured");
   const conv = r.engine.conversations.find((c) => c.id === "meta-u99");
   assert.ok(conv?.messages.some((m) => m.from === "cbot" && m.text.includes("1,450")));
-  const dup = await handleMetaEvent(ev, { engine: r.engine, adapter, dedupe, flushNow: true });
+  const dup = await handleMetaEvent(ev, { engine: r.engine, brain: fixtureBrain, adapter, dedupe, flushNow: true });
   assert.equal(dup.action, "duplicate_ignored");
-  const echo = await handleMetaEvent({ ...ev, providerMessageId: "mm2", isEcho: true }, { engine: r.engine, adapter, dedupe, flushNow: true });
+  const echo = await handleMetaEvent({ ...ev, providerMessageId: "mm2", isEcho: true }, { engine: r.engine, brain: fixtureBrain, adapter, dedupe, flushNow: true });
   assert.equal(echo.action, "ignored_echo");
   const comment = parseWebhook({ entry: [{ id: "page1", changes: [
     { field: "feed", value: { item: "comment", verb: "add", comment_id: "c9", message: "order korte chai", from: { id: "u2" } } },
@@ -122,9 +123,9 @@ test("handler sequence: hi then earbuds both reply, no handover lock", async () 
   const mk = (mid: string, text: string) => parseWebhook({ entry: [{ id: "page1", messaging: [
     { sender: { id: "u100" }, timestamp: Date.now(), message: { mid, text } },
   ] }] })[0];
-  let r = await handleMetaEvent(mk("s1", "hi"), { engine: seedEngine(), adapter, dedupe, flushNow: true });
+  let r = await handleMetaEvent(mk("s1", "hi"), { engine: fixtureEngine(), brain: fixtureBrain, adapter, dedupe, flushNow: true });
   assert.equal(r.action, "replied");
-  r = await handleMetaEvent(mk("s2", "hi, earbuds dam koto"), { engine: r.engine, adapter, dedupe, flushNow: true });
+  r = await handleMetaEvent(mk("s2", "hi, earbuds dam koto"), { engine: r.engine, brain: fixtureBrain, adapter, dedupe, flushNow: true });
   assert.equal(r.action, "replied");
   // First "hi" = free welcome sequence (greeting, best sellers, cards, categories);
   // earbuds = grounded text + product card. Welcome only once.

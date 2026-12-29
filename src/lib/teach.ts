@@ -89,7 +89,7 @@ export type TeachState = {
   versions: InstructionVersion[];
 };
 
-export function seedTeachState(workspaceId = "demo"): TeachState {
+export function emptyTeachState(workspaceId = ""): TeachState {
   return { workspaceId, feedback: [], customCases: [], versions: [] };
 }
 

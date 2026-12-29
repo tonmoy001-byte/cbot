@@ -31,7 +31,6 @@ export default function Page() {
           <li><b>Voice:</b> voice note → speech-to-text transcript → same grounded reply/order flow. Reply is always text/card — <b>no TTS voice reply</b>.</li>
           <li><b>Pricing (proposed, configurable):</b> photo job {health.photoCredits} credits, voice job {health.voiceCredits} credits, 1 credit = ৳1. Failed or not-configured job = 0 charge, ledger line still written.</li>
           <li><b>Download guard:</b> Meta CDN hosts only, https, photo ≤10 MB image, voice ≤25 MB audio — SSRF, type and size checked before any provider call.</li>
-          <li><b>Simulator:</b> Inbox photo/voice presets use deterministic <b>mock</b> providers, labelled in every message. Mock never runs on real webhook media.</li>
         </ul>
         <p className="mt-3 text-sm text-muted">Owner steps: choose provider, set key + model names in server env only, test Bangla voice accuracy and photo match on a test Page before live.</p>
       </article>

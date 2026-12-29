@@ -45,7 +45,7 @@ test("channel token AES-256-GCM roundtrip, fail closed without key", () => {
 
 test("database gate: demo without DATABASE_URL", () => {
   assert.equal(databaseConfigured({}), false);
-  assert.equal(dbHealth({}).mode, "demo");
+  assert.equal(dbHealth({}).mode, "not_configured");
   assert.equal(dbHealth({ DATABASE_URL: "postgresql://x" }).mode, "database");
 });
 

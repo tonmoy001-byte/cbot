@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { getBrain } from "@/lib/brain-store";
+import { loadPrimaryBrain } from "@/lib/brain-db";
 import { AI_DISCLOSURE, WIDGET_DAILY_LIMIT, pollWidgetMessages, postWidgetMessage, widgetVoiceStatus } from "@/lib/surfaces";
 import { setWidgetStore, widgetStore } from "@/lib/widget-server";
 import { clientIp, rateLimit, readJson } from "@/lib/http-guard";
@@ -23,12 +23,13 @@ export async function POST(req: Request) {
   if (!rl.allowed) return NextResponse.json({ error: "Too many messages. Please wait a minute." }, { status: 429, headers: { "Retry-After": String(rl.retryAfterSec) } });
   const body = (await readJson(req, 16_000) ?? {}) as { visitorId?: string; text?: string };
   const origin = req.headers.get("origin") ?? req.headers.get("referer") ?? undefined;
-  const result = postWidgetMessage(widgetStore(), String(body.visitorId ?? ""), String(body.text ?? ""), getBrain(), Date.now(), { origin });
+  const { brain } = await loadPrimaryBrain();
+  const result = postWidgetMessage(widgetStore(), String(body.visitorId ?? ""), String(body.text ?? ""), brain, Date.now(), { origin });
   setWidgetStore(result.store);
   if (result.error) return NextResponse.json({ error: result.error, remaining: result.remaining, credits: result.credits }, { status: result.status });
   // Real model wording when configured; grounded reply stays on any failure.
   if (result.reply && result.reply.source === "mock-ai") {
-    const m = await modelReply({ brain: getBrain(), customerText: String(body.text ?? ""), fallbackText: result.reply.text });
+    const m = await modelReply({ brain, customerText: String(body.text ?? ""), fallbackText: result.reply.text });
     if (m.ok) {
       const store2 = { ...result.store, messages: result.store.messages.map((x) => x.seq === result.reply!.seq ? { ...x, text: m.text, source: "model" } : x) };
       setWidgetStore(store2); result.reply = { ...result.reply, text: m.text, source: "model" };

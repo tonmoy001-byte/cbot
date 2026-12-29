@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { seedBrain } from "../src/lib/catalog";
-import { applyPayload, seedEngine } from "../src/lib/conversation";
+import { fixtureBrain } from "../src/lib/catalog";
+import { applyPayload, fixtureEngine } from "../src/lib/conversation";
 import { createPublicOrder, getPublicOrder, newOrderStore, updatePublicOrderStatus } from "../src/lib/orders";
 import { productCard } from "../src/lib/sequence";
 
@@ -9,26 +9,26 @@ const customer = { name: "Demo Buyer", phone: "01712345678", address: "Mirpur, D
 
 test("card -> product page -> size -> Buy Now checkout -> order Pending + bill + team queue", () => {
   // Card: exactly Order/Details, both open real pages when origin known.
-  const tshirt = seedBrain.products.find((p) => p.id === "p4")!;
+  const tshirt = fixtureBrain.products.find((p) => p.id === "p4")!;
   const card = productCard(tshirt, "https://shop.example");
   assert.deepEqual(card.buttons.map((b) => [b.title, b.url]), [
     ["Order korun", "https://shop.example/order/p4"],
     ["Details", "https://shop.example/landing/cotton-t-shirt"],
   ]);
   // Chat payload path still grounded (no origin).
-  const s = applyPayload(seedEngine(), seedBrain, "c1", "CBOT_DETAILS:p4");
+  const s = applyPayload(fixtureEngine(), fixtureBrain, "c1", "CBOT_DETAILS:p4");
   assert.match(s.conversations[0].messages.at(-2)!.text, /DEMO-004/);
 
   const store = newOrderStore();
   // Size required, out-of-stock size rejected, nothing created.
-  assert.match(createPublicOrder(store, seedBrain,
+  assert.match(createPublicOrder(store, fixtureBrain,
     { productId: "p4", zone: "Dhaka", ...customer }).error!, /Size\/option/);
-  assert.match(createPublicOrder(store, seedBrain,
+  assert.match(createPublicOrder(store, fixtureBrain,
     { productId: "p4", variant: "L", zone: "Dhaka", ...customer }).error!, /stock 0/);
   assert.equal(store.orders.size, 0);
 
   // Buy Now checkout: name/mobile/address, no messaging.
-  const r = createPublicOrder(store, seedBrain,
+  const r = createPublicOrder(store, fixtureBrain,
     { productId: "p4", variant: "M", qty: 2, zone: "Dhaka", ...customer });
   assert.equal(r.error, undefined);
   assert.equal(r.order?.status, "pending");
@@ -52,7 +52,7 @@ test("card -> product page -> size -> Buy Now checkout -> order Pending + bill +
 
 test("status changes reflect on customer status link (same demo store)", () => {
   const store = newOrderStore();
-  const r = createPublicOrder(store, seedBrain,
+  const r = createPublicOrder(store, fixtureBrain,
     { productId: "p1", variant: "White", qty: 1, zone: "Outside Dhaka", ...customer });
   const id = r.order!.id, token = r.token!;
   assert.equal(getPublicOrder(store, id, token)?.status, "pending");
