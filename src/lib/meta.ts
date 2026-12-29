@@ -381,3 +381,17 @@ export const serverStore: { engine: EngineState; dedupe: Dedupe; timers: Map<str
   engine: seedEngine(), dedupe: new Dedupe(), timers: new Map(),
   channelStore: {}, postRules: {}, leads: [],
 };
+
+/** Verify Meta signed_request (data-deletion callback). Fail closed. */
+export function verifySignedRequest(signed: string, appSecret?: string): { userId: string } | null {
+  if (!appSecret || !signed.includes(".")) return null;
+  const [sig, payload] = signed.split(".", 2);
+  const expected = createHmac("sha256", appSecret).update(payload).digest("base64url");
+  const a = Buffer.from(sig), b = Buffer.from(expected);
+  if (a.length !== b.length || !timingSafeEqual(a, b)) return null;
+  try {
+    const data = JSON.parse(Buffer.from(payload, "base64url").toString("utf8")) as Record<string, unknown>;
+    if (data.algorithm !== "HMAC-SHA256" || typeof data.user_id !== "string" || !data.user_id) return null;
+    return { userId: data.user_id };
+  } catch { return null; }
+}

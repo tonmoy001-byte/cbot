@@ -232,11 +232,11 @@ export function WebsitePage() {
       <div className="mt-2 flex flex-wrap gap-2">
         <input className={`${input} max-w-md`} placeholder="shop.example, www.shop.example" value={domains} onChange={(e) => setDomains(e.target.value)} aria-label="Allowed widget domains" />
         <button className={btn} onClick={async () => {
-          const d = await fetch("/api/orders?brain=1").then((r) => r.json()).catch(() => null);
-          if (!d?.brain) { setDomainMsg("Could not load brain."); return; }
-          const brain = { ...d.brain, widget: { allowedDomains: domains.split(",").map((x: string) => x.trim()).filter(Boolean) } };
+          let local = null; try { local = JSON.parse(localStorage.getItem("cbot-brain-v1") ?? "null"); } catch {}
+          if (!local?.products) { setDomainMsg("Open Products once first so the full local brain exists — public snapshot cannot be saved back."); return; }
+          const brain = { ...local, widget: { allowedDomains: domains.split(",").map((x: string) => x.trim()).filter(Boolean) } };
           const r = await fetch("/api/orders", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "brain", brain }) });
-          setDomainMsg(r.ok ? "Allowlist saved to shared brain." : "Save failed.");
+          setDomainMsg(r.ok ? "Allowlist saved to shared brain." : "Save blocked: login as ADMIN (database) or owner key required — nothing changed.");
         }}>Save allowlist</button>
       </div>
       {domainMsg && <p className="mt-2 text-sm" role="status">{domainMsg}</p>}

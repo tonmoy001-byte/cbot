@@ -1,0 +1,24 @@
+import { NextResponse } from "next/server";
+import { dbHealth, prisma } from "@/lib/db";
+import { getMetaConfig, metaHealth } from "@/lib/meta";
+import { getModelConfig, modelHealth } from "@/lib/model";
+import { credentialPlugs } from "@/lib/complete";
+export const dynamic = "force-dynamic";
+/** Aggregate live health: booleans only, never secret values. */
+export async function GET() {
+  let dbReachable: boolean | null = null;
+  const db = prisma();
+  if (db) { try { await db.$queryRaw`SELECT 1`; dbReachable = true; } catch { dbReachable = false; } }
+  const plugs = credentialPlugs();
+  return NextResponse.json({
+    ok: true, service: "cbot",
+    commit: process.env.VERCEL_GIT_COMMIT_SHA?.slice(0, 12) ?? null,
+    mode: dbHealth().mode,
+    db: { ...dbHealth(), reachable: dbReachable },
+    meta: metaHealth(getMetaConfig()),
+    model: modelHealth(getModelConfig()),
+    plugs: plugs.map((p) => ({ id: p.id, configured: p.configured, env: p.env })),
+    readyForLiveCustomers: Boolean(dbReachable && plugs.find((p) => p.id === "model")?.configured && plugs.find((p) => p.id === "meta")?.configured),
+    note: "readyForLiveCustomers needs DB reachable + model + Meta. Payment/courier/WhatsApp are later plugs.",
+  });
+}

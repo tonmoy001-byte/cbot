@@ -35,8 +35,9 @@ Request in App Review, with screencast of the real flow:
 - `pages_manage_engagement` — reply to / hide comments, private replies
 Until approved, only app admins/testers can message the Page through the app.
 Also set Privacy Policy URL (`/privacy`) and Data Deletion URL
-(`/data-deletion`) — currently honest placeholders; replace with real policy
-and wired deletion before submitting.
+(`/data-deletion`); callback `/api/meta/data-deletion` verifies the signed
+request and deletes customer data. Replace the owner note on /privacy with
+business name/contact/retention/model provider before submitting.
 
 ## 5. Behaviour already enforced in code
 - Webhook GET handshake + POST `X-Hub-Signature-256` check (bad = 401,
@@ -48,6 +49,6 @@ and wired deletion before submitting.
 - No Page token = `not_configured`, never a fake send.
 - Comments: keyword → private reply, spam words → hide, else public
   auto-reply with AI disclosure.
-- Server conversation/dedupe state is in-memory until the database phase —
-  it resets on restart. Do not go live for real customers before DB +
-  queue + real auth land.
+- Conversation/message/ledger persist when DATABASE_URL is set; dedupe and
+  batching timers are still process-local (queue worker pending). Do not
+  sell to public customers before DB + model + App Review (docs/live-ready.md).

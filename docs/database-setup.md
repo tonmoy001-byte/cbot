@@ -29,18 +29,16 @@ Vercel → cbot → Settings → Environment Variables → Production:
 From a machine with the repo + env set (never commit `.env`):
 ```bash
 npm install
-npx prisma migrate deploy   # applies prisma/migrations/20261228000000_init
+npx prisma migrate deploy   # applies all migrations incl. live_ready_drift
 npx prisma generate
 ```
-Or paste `prisma/migrations/20261228000000_init/migration.sql` into
-Supabase SQL Editor and run it once, then still run `prisma migrate
-deploy` later so Prisma records it — do not run both against fresh DB
-without checking `_prisma_migrations`.
+Do not paste migration SQL by hand; `prisma migrate deploy` records
+applied migrations in `_prisma_migrations`. See docs/live-ready.md.
 
 ## 4. Redeploy + verify
 1. Vercel → Deployments → Redeploy (env changes need a new deployment).
 2. Open `/api/db/health` → `configured:true, reachable:true, mode:"database"`.
-3. Open `/login` → Register shop (shop name, email, password ≥8).
+3. Open `/login` → Register shop (shop name, email, password ≥10).
    You become OWNER of a new workspace with 50 trial credits.
 4. Message the CYBER COVE Page again: conversation/message/ledger rows
    now persist in PostgreSQL (Supabase Table Editor → Conversation).

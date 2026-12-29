@@ -89,3 +89,16 @@ export function setBrain(raw: unknown): { brain?: Brain; error?: string } {
   g.__cbotBrain = brain;
   return { brain };
 }
+
+/** Public snapshot for shop/order pages: catalog facts only. Never leaks
+ *  saved replies, instructions, banned phones, leads or unknown questions. */
+export function publicBrain(brain: Brain = getBrain()): Brain {
+  return {
+    categories: brain.categories,
+    products: brain.products.filter((p) => p.status !== "draft"),
+    knowledge: [], savedReplies: [], delivery: brain.delivery,
+    offers: brain.offers.map((o) => ({ ...o, code: "", allowedCodes: [] })),
+    shop: brain.shop, widget: { allowedDomains: [] },
+    autoSuggest: false, bannedPhones: [], unknowns: [], leads: [], indexLedger: [],
+  };
+}

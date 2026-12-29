@@ -11,8 +11,12 @@ import { savedCandidates } from "@/lib/gaps";
 function useBrain() {
   const [brain, setBrain] = useState<Brain>(seedBrain);
   useEffect(() => {
-    fetch("/api/orders?brain=1").then((r) => r.json()).then((d) => { if (d.brain) setBrain(d.brain); })
-      .catch(() => { try { const raw = localStorage.getItem("cbot-brain-v1"); if (raw) setBrain(JSON.parse(raw)); } catch {} });
+    // Local full brain first; public server snapshot only fills catalog
+    // fields and must never wipe knowledge/saved replies/instructions.
+    try { const raw = localStorage.getItem("cbot-brain-v1"); if (raw) { setBrain(JSON.parse(raw)); return; } } catch {}
+    fetch("/api/orders?brain=1").then((r) => r.json()).then((d) => {
+      if (d.brain) setBrain((prev) => ({ ...prev, products: d.brain.products, categories: d.brain.categories, delivery: d.brain.delivery, shop: d.brain.shop }));
+    }).catch(() => {});
   }, []);
   const save = (b: Brain) => {
     setBrain(b);

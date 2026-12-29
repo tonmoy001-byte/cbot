@@ -12,7 +12,7 @@ export const SESSION_DAYS = 30;
 
 export const normalizeEmail = (email: string) => email.trim().toLowerCase();
 export const validEmail = (email: string) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizeEmail(email));
-export const validPassword = (pw: string) => typeof pw === "string" && pw.length >= 8 && pw.length <= 200;
+export const validPassword = (pw: string) => typeof pw === "string" && pw.length >= 10 && pw.length <= 200;
 
 export async function hashPassword(password: string): Promise<string> {
   return bcrypt.hash(password, 12);

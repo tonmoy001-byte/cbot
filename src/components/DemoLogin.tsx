@@ -32,7 +32,7 @@ export default function DemoLogin() {
     if (res.ok) { window.location.href = "/dashboard"; return; }
     setMsg(data.error === "invalid_credentials" ? "Email or password is wrong."
       : data.error === "email_taken" ? "That email already has an account. Log in instead."
-      : data.error === "weak_password" ? "Password needs at least 8 characters."
+      : data.error === "weak_password" ? "Password needs at least 10 characters."
       : "Could not continue. Check the fields and try again.");
   }
 
@@ -56,7 +56,7 @@ export default function DemoLogin() {
         <label className="block text-sm font-semibold">Your name<input name="name" className="mt-1 w-full rounded-xl border border-line bg-paper px-3 py-3" autoComplete="name" /></label>
       </>}
       <label className="block text-sm font-semibold">Email<input name="email" required className="mt-1 w-full rounded-xl border border-line bg-paper px-3 py-3" type="email" placeholder="you@shop.com" autoComplete="email" /></label>
-      <label className="block text-sm font-semibold">Password<input name="password" required className="mt-1 w-full rounded-xl border border-line bg-paper px-3 py-3" type="password" placeholder={mode === "database" ? "At least 8 characters" : "Demo only"} autoComplete={tab === "register" ? "new-password" : "current-password"} /></label>
+      <label className="block text-sm font-semibold">Password<input name="password" required className="mt-1 w-full rounded-xl border border-line bg-paper px-3 py-3" type="password" placeholder={mode === "database" ? "At least 10 characters" : "Demo only"} autoComplete={tab === "register" ? "new-password" : "current-password"} /></label>
       <button disabled={busy} className="w-full rounded-full bg-moss px-5 py-3 font-semibold text-white disabled:opacity-60">
         {busy ? "Please wait…" : mode === "database" ? (tab === "register" ? "Create workspace" : "Log in") : "Continue"}
       </button>

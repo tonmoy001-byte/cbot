@@ -11,6 +11,8 @@ import type { EngineState } from "./conversation";
  * pass the session user's membership, never a bare workspaceId from input.
  * DATABASE_URL absent => null / {mode:"demo"}; callers keep demo behaviour.
  */
+// Precomputed bcrypt hash of a random string, only for login timing parity.
+const DUMMY_HASH = "$2b$12$kEhH76T78oKs6Khg7.679eZPW1ss7ZPquDSxW82BEwYU.sjGfNmeq";
 export type SessionUser = {
   userId: string; email: string; name: string | null;
   workspaceId: string; workspaceSlug: string; workspaceName: string; role: Role;
@@ -36,7 +38,8 @@ export async function registerOwner(input: { email: string; password: string; na
     await tx.activity.create({ data: { workspaceId: w.id, type: "workspace_created", body: "Workspace created, trial 50 credits." } });
     return { user: u, workspace: w };
   });
-  const session = await createSession(user.user.id);
+  const session = await createSession(user.user.id).catch(() => null);
+  if (!session) return { mode: "database" as const, error: "email_taken" };
   return { mode: "database" as const, session, workspaceSlug: slug };
 }
 
@@ -44,8 +47,9 @@ export async function login(input: { email: string; password: string }) {
   const db = prisma();
   if (!db) return { mode: "demo" as const, error: "not_configured" };
   const user = await db.user.findUnique({ where: { email: normalizeEmail(input.email) } });
-  // Same error for unknown email / wrong password (no account enumeration).
-  if (!user || !(await verifyPassword(input.password, user.passwordHash)))
+  // Same error + same bcrypt cost for unknown email (no enumeration/timing).
+  const ok = await verifyPassword(input.password, user?.passwordHash ?? DUMMY_HASH);
+  if (!user || !ok)
     return { mode: "database" as const, error: "invalid_credentials" };
   return { mode: "database" as const, session: await createSession(user.id) };
 }
@@ -216,4 +220,32 @@ export async function debitWorkspaceCredits(workspaceId: string, amount: number,
     credits: -amount, balanceAfter: after?.balance ?? 0, refId: opts.refId ?? null,
     note: opts.note ?? "Credit debit" } });
   return { ok: true, balance: after?.balance ?? 0, lowBalance: (after?.balance ?? 0) <= 20 };
+}
+
+/**
+ * Meta data deletion: remove a Messenger customer's conversations/messages
+ * and anonymize orders (kept for shop accounting, personal fields wiped).
+ * No DB: caller clears the in-memory store instead. Returns counts only.
+ */
+export async function deleteCustomerData(externalId: string) {
+  const db = prisma();
+  if (!db) return { persisted: false, customers: 0, conversations: 0, ordersAnonymized: 0 };
+  const customers = await db.customer.findMany({ where: { externalId }, select: { id: true } });
+  let conversations = 0, ordersAnonymized = 0;
+  for (const c of customers) {
+    const convs = await db.conversation.findMany({ where: { customerId: c.id }, select: { id: true } });
+    for (const conv of convs) {
+      await db.message.deleteMany({ where: { conversationId: conv.id } });
+      await db.order.updateMany({ where: { conversationId: conv.id },
+        data: { name: null, phone: null, address: null, customerId: null, conversationId: null } })
+        .then((r: { count: number }) => { ordersAnonymized += r.count; });
+      await db.conversation.delete({ where: { id: conv.id } });
+      conversations += 1;
+    }
+    await db.order.updateMany({ where: { customerId: c.id },
+      data: { name: null, phone: null, address: null, customerId: null } })
+      .then((r: { count: number }) => { ordersAnonymized += r.count; });
+    await db.customer.delete({ where: { id: c.id } });
+  }
+  return { persisted: true, customers: customers.length, conversations, ordersAnonymized };
 }

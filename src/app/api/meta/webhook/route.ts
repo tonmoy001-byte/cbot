@@ -4,7 +4,8 @@ import {
   serverStore, verifySignature, verifyWebhookChallenge,
 } from "@/lib/meta";
 import { flushBatch } from "@/lib/conversation";
-import { seedBrain } from "@/lib/catalog";
+import { getBrain } from "@/lib/brain-store";
+import { modelReply } from "@/lib/model";
 import { HttpMediaAdapters, getMediaConfig } from "@/lib/media";
 import { persistMessengerTurn } from "@/lib/repo";
 
@@ -31,6 +32,7 @@ export async function POST(req: Request) {
   const config = getMetaConfig();
   if (!config.appSecret) return NextResponse.json({ error: "not_configured", detail: "META_APP_SECRET not set" }, { status: 503 });
   const raw = await req.text();
+  if (raw.length > 1_000_000) return NextResponse.json({ error: "payload_too_large" }, { status: 413 });
   if (!verifySignature(raw, req.headers.get("x-hub-signature-256"), config.appSecret))
     return NextResponse.json({ error: "bad_signature" }, { status: 401 });
   let payload: unknown;
@@ -40,11 +42,18 @@ export async function POST(req: Request) {
   const actions: string[] = [];
   for (const ev of parseWebhook(payload)) {
     const mediaConfig = getMediaConfig();
-    const r = await handleMetaEvent(ev, { engine: serverStore.engine, adapter, dedupe: serverStore.dedupe,
+    let r;
+    try {
+      r = await handleMetaEvent(ev, { engine: serverStore.engine, brain: getBrain(), adapter, dedupe: serverStore.dedupe,
       expectedPageId: config.pageId, channelStore: serverStore.channelStore,
       postCommentRules: serverStore.postRules,
       onLead: (lead) => { serverStore.leads = [lead, ...serverStore.leads].slice(0, 500); },
       origin: new URL(req.url).origin, media: { adapters: new HttpMediaAdapters(mediaConfig), pricing: mediaConfig } });
+    } catch (e) {
+      // One bad event must not 500 the batch (Meta would retry everything).
+      console.info(JSON.stringify({ event: "meta_event_failed", kind: ev.kind, detail: String(e).slice(0, 160) }));
+      actions.push("event_failed_logged"); continue;
+    }
     serverStore.engine = r.engine;
     actions.push(r.action);
     console.info(JSON.stringify({ event: "meta_webhook", kind: ev.kind, action: r.action, pageId: ev.pageId ?? null }));
@@ -61,9 +70,18 @@ export async function POST(req: Request) {
         if (waitMs) await new Promise((resolve) => setTimeout(resolve, waitMs));
         const conv = serverStore.engine.conversations.find((c) => c.id === convId);
         const before = conv?.messages.length ?? 0;
-        serverStore.engine = flushBatch(serverStore.engine, seedBrain, convId, Date.now(), { origin: new URL(req.url).origin });
+        serverStore.engine = flushBatch(serverStore.engine, getBrain(), convId, Date.now(), { origin: new URL(req.url).origin });
         const convAfter = serverStore.engine.conversations.find((c) => c.id === convId);
-        const replies = convAfter?.messages.slice(before).filter((m) => m.from === "cbot") ?? [];
+        let replies = convAfter?.messages.slice(before).filter((m) => m.from === "cbot") ?? [];
+        // Real model wording for grounded AI replies; fallback kept on failure.
+        const aiReply = replies.find((m) => !m.outbound && m.meta?.startsWith("mock-ai"));
+        if (aiReply && ev.text) {
+          const history = (convAfter?.messages ?? []).filter((m) => m.from === "customer" || m.from === "cbot")
+            .slice(-7, -1).map((m) => ({ from: m.from as "customer" | "cbot", text: m.text }));
+          const m = await modelReply({ brain: getBrain(), customerText: ev.text, fallbackText: aiReply.text, history });
+          console.info(JSON.stringify({ event: "model_reply", ok: m.ok, error: m.ok ? null : m.error }));
+          if (m.ok) replies = replies.map((x) => x.id === aiReply.id ? { ...x, text: m.text } : x);
+        }
         const reply = replies.at(-1);
         // Phase 9: persist conversation/messages/ledger when DB present.
         await persistMessengerTurn({

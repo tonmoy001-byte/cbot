@@ -22,7 +22,7 @@ function useEngine() {
       else if (welcomeRaw) setState({ ...seedEngine(), welcome: normalizeWelcome(JSON.parse(welcomeRaw)) });
       const b = localStorage.getItem("cbot-brain-v1");
       if (b) setBrain(JSON.parse(b));
-      fetch("/api/orders?brain=1").then((r) => r.json()).then((d) => { if (d.brain) setBrain(d.brain); }).catch(() => {});
+      // Simulator uses the local full brain; public snapshot would strip knowledge.
     } catch {}
     setMounted(true);
   }, []);
