@@ -28,12 +28,13 @@ const REASONS: Record<string, string> = {
   channel_not_found: "Channel not found in this workspace.",
 };
 
-export default async function Page({ searchParams }: { searchParams: Promise<{ connect?: string; reason?: string }> }) {
+export default async function Page({ searchParams }: { searchParams: Promise<{ connect?: string; reason?: string; detail?: string }> }) {
   const user = await requireDashboardUser();
   const data = await dashboardSummary(user);
   const channels = (data?.channels ?? []).filter((c) => c.type === "MESSENGER");
   const connected = channels.filter((c) => c.status === "connected");
-  const { connect, reason } = await searchParams;
+  const { connect, reason, detail } = await searchParams;
+  const safeDetail = detail && /^[a-z0-9_,-]+$/i.test(detail) ? detail.slice(0, 160) : null;
   const canConnect = roleAtLeast(user.role, "ADMIN");
   const configured = Boolean(oauthConfig());
 
@@ -52,7 +53,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<{ c
     {connect === "done" && <p className="mt-6 rounded-2xl border border-line bg-tint px-4 py-3 text-sm font-semibold" role="status">Facebook Page connected. Messenger replies will use this Page.</p>}
     {connect === "disconnected" && <p className="mt-6 rounded-2xl border border-line bg-tint px-4 py-3 text-sm font-semibold" role="status">Page disconnected and webhook unsubscribed.</p>}
     {connect === "disconnected_local" && <p className="mt-6 rounded-2xl border border-line bg-tint-warm px-4 py-3 text-sm font-semibold" role="status">Page disconnected in cbot and token wiped. Facebook unsubscribe was not confirmed; check Meta app webhook subscriptions if messages still arrive.</p>}
-    {connect === "error" && <p className="mt-6 rounded-2xl border border-line bg-tint-warm px-4 py-3 text-sm font-semibold" role="alert">{REASONS[reason ?? ""] ?? "Facebook connect failed. Nothing was connected."}</p>}
+    {connect === "error" && <p className="mt-6 rounded-2xl border border-line bg-tint-warm px-4 py-3 text-sm font-semibold" role="alert">{REASONS[reason ?? ""] ?? "Facebook connect failed. Nothing was connected."}{safeDetail ? ` (${safeDetail})` : ""}</p>}
 
     <section className="mt-6 grid gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
       <article className="min-w-0 rounded-3xl border border-line bg-card p-6">

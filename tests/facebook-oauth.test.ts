@@ -104,7 +104,7 @@ test("code exchange server-side, long-lived upgrade, error honest", async () => 
     url.includes("fb_exchange_token")
       ? { ok: true, status: 200, body: { access_token: "long-token" } }
       : { ok: true, status: 200, body: { access_token: "short-token" } }));
-  assert.deepEqual(ok, { ok: true, data: { userToken: "long-token" } });
+  assert.deepEqual(ok, { ok: true, data: { userToken: "long-token", shortToken: "short-token" } });
   const bad = await exchangeCode(cfg, "bad", fakeFetch(() =>
     ({ ok: false, status: 400, body: { error: { code: 100, message: "bad code" } } })));
   assert.equal(bad.ok, false);
@@ -166,4 +166,46 @@ test("page list: MANAGE/MESSAGING/omitted tasks + verified token; subscribe requ
   const fail = await subscribePage(cfg, { id: "1", name: "Mine", accessToken: "t1" },
     fakeFetch(() => ({ ok: true, status: 200, body: { success: false } })));
   assert.equal(fail.ok, false);
+});
+
+test("debug_token soft failures fall back to Page probe; diagnostics safe", async () => {
+  const accounts = { data: [{ id: "1", name: "Mine", access_token: "t1", tasks: ["MESSAGING"] }] };
+  // Granular messaging with empty target_ids (Login for Business shape).
+  const granularEmpty = await listManageablePages(cfg, "user-token", fakeFetch((url) =>
+    url.includes("debug_token")
+      ? { ok: true, status: 200, body: { data: { app_id: "123", type: "PAGE", profile_id: "1",
+          is_valid: true, scopes: ["pages_show_list"],
+          granular_scopes: [{ scope: "pages_messaging", target_ids: [] }] } } }
+      : { ok: true, status: 200, body: accounts }));
+  assert.equal(granularEmpty.ok && granularEmpty.data.pages.length, 1);
+  // debug_token call errors / scope absent at token level, probe proves token.
+  for (const debug of [
+    { ok: false, status: 400, body: { error: { code: 100 } } },
+    { ok: true, status: 200, body: { data: { app_id: "123", type: "PAGE", profile_id: "1",
+        is_valid: true, scopes: ["pages_show_list", "pages_manage_metadata"] } } },
+  ]) {
+    const r = await listManageablePages(cfg, "user-token", fakeFetch((url) =>
+      url.includes("debug_token") ? debug
+      : url.includes("me/accounts") ? { ok: true, status: 200, body: accounts }
+      : { ok: true, status: 200, body: { id: "1", name: "Mine" } }));
+    assert.equal(r.ok && r.data.pages.length, 1);
+    assert.ok(r.ok && Object.keys(r.data.diagnostics.rejected).some((k) => k.endsWith("_probe_ok")));
+    assert.ok(r.ok && !JSON.stringify(r.data.diagnostics).includes("t1"));
+  }
+  // Probe fails too: rejected with reason code, no token in diagnostics.
+  const dead = await listManageablePages(cfg, "user-token", fakeFetch((url) =>
+    url.includes("me/accounts") ? { ok: true, status: 200, body: accounts }
+    : { ok: false, status: 400, body: { error: { code: 190 } } }));
+  assert.deepEqual(dead.ok && dead.data.pages, []);
+  assert.ok(dead.ok && dead.data.diagnostics.rejected["debug_graph_400_code_190"] === 1);
+  // Empty accounts with long token retries short token.
+  const retry = await listManageablePages(cfg, "long-token", fakeFetch((url) => {
+    if (url.includes("debug_token"))
+      return { ok: true, status: 200, body: { data: { app_id: "123", type: "PAGE",
+        profile_id: "1", is_valid: true, scopes: ["pages_messaging"] } } };
+    return new URL(url).searchParams.get("access_token") === "short-token"
+      ? { ok: true, status: 200, body: accounts }
+      : { ok: true, status: 200, body: { data: [] } };
+  }), "short-token");
+  assert.equal(retry.ok && retry.data.pages.length, 1);
 });
