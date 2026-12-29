@@ -1,0 +1,72 @@
+# Facebook Page connect (OAuth) — owner setup
+
+Shop owners connect their own Page from Dashboard → Channels →
+**Connect Facebook Page**. Minimum permissions only (no business portfolio,
+Instagram, posting, or ads access like broad competitor integrations).
+
+## How it works in code
+1. Owner/admin clicks Connect → `/api/meta/oauth/start` creates a random,
+   single-use, 10-minute state (SHA-256 hash in DB, bound to user+workspace)
+   and redirects to Facebook Login.
+2. Facebook redirects to `/api/meta/oauth/callback`. Server validates state
+   + session, exchanges the code server-side (app secret never in browser),
+   upgrades to a long-lived user token, lists Pages with `MANAGE` task.
+3. Owner picks a Page (always confirms, even if only one). Pending Pages are
+   stored AES-256-GCM encrypted; picker uses an httpOnly cookie.
+4. `/api/meta/oauth/select` subscribes the Page to webhook fields
+   `messages,messaging_postbacks,feed` via Graph API. Only on success is the
+   channel marked `connected` with the Page token encrypted at rest
+   (`CHANNEL_ENCRYPTION_KEY`). One connected Page → one workspace
+   (code check + partial unique index).
+5. Webhook routes Page ID → workspace/brain/token from DB. The env Page
+   (`META_PAGE_ID` + `PAGE_ACCESS_TOKEN`, CYBER COVE legacy) still works as
+   fallback to the primary workspace. Unknown/disconnected Pages are rejected.
+6. Disconnect unsubscribes (best effort), wipes the stored token, and marks
+   the channel `disconnected`.
+
+## Permissions requested (and why)
+- `pages_show_list` — list Pages the owner manages for the picker.
+- `pages_messaging` — receive/send Messenger customer replies.
+- `pages_manage_metadata` — subscribe Page to webhook fields.
+- `pages_read_engagement` — read Page comments from the `feed` webhook.
+- `pages_manage_engagement` — reply/hide/private-reply to comments.
+
+Not requested: `business_management`, Instagram scopes, content publishing,
+ads, email. Add a scope only when a shipped feature truly needs it.
+
+## Meta app settings the owner must set (user-only)
+App: **cbot** (ID in `META_APP_ID`). In developers.facebook.com:
+1. Add product **Facebook Login** (and Messenger, already added).
+2. Facebook Login → Settings → **Valid OAuth Redirect URIs**: add exactly
+   `https://cbot-ivory.vercel.app/api/meta/oauth/callback`
+   (must match `META_OAUTH_REDIRECT_URI` env character-for-character).
+   Enable **Client OAuth Login** and **Web OAuth Login**. Do not add
+   wildcard or http URIs.
+3. App domains: `cbot-ivory.vercel.app`. Privacy Policy URL
+   `https://cbot-ivory.vercel.app/privacy`, Data Deletion
+   `https://cbot-ivory.vercel.app/data-deletion` (already set).
+4. Messenger webhook callback stays
+   `https://cbot-ivory.vercel.app/api/meta/webhook`, fields
+   `messages`, `messaging_postbacks`, `feed`.
+5. Env in Vercel (Production, secret where applicable): `META_APP_ID`,
+   `META_APP_SECRET`, `META_WEBHOOK_VERIFY_TOKEN`, `CHANNEL_ENCRYPTION_KEY`
+   (32-byte base64/hex), `META_OAUTH_REDIRECT_URI` (above),
+   `NEXT_PUBLIC_SITE_URL=https://cbot-ivory.vercel.app`.
+   Legacy `PAGE_ACCESS_TOKEN`/`META_PAGE_ID` keep CYBER COVE working.
+
+## Who can connect today vs public launch
+- **Now (app Unpublished/In development):** only app admins/developers/
+  testers can complete Facebook Login and message the Page through the app.
+  Add pilot shop owners under App roles → Testers (they must accept).
+- **Public shop owners:** submit App Review for the five scopes above with a
+  screencast of the real flow (register → Channels → Connect → pick Page →
+  customer messages Page → AI reply → order in dashboard), test-user
+  credentials for reviewers, and clear use-case text per scope. After
+  approval, Publish / switch the app to Live. Business verification may be
+  required by Meta for advanced access.
+
+## Failure behaviour (honest, fail-closed)
+Missing env/encryption key, denied login, expired/reused state, no
+manageable Page, Page already connected to another workspace, or failed
+webhook subscription → error shown in Channels, nothing marked connected,
+no token stored in plaintext, no fake success.

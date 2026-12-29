@@ -1,0 +1,200 @@
+import { createHash, createHmac, randomBytes } from "node:crypto";
+import { decryptSecret, encryptSecret, encryptionConfigured } from "./crypto";
+import { getMetaConfig } from "./meta";
+
+/**
+ * Facebook Login OAuth Page-connect (minimum permissions).
+ * Risks planned before coding (security-audit diff-review mindset):
+ * - CSRF/login-CSRF: random state, SHA-256 hash stored in DB, bound to
+ *   user+workspace, 10-min expiry, single use. Callback session must match.
+ * - Code exchange server-side only; app secret never reaches the browser.
+ * - Redirect URI is exact-match config (env or derived app origin); the
+ *   same value is used in dialog + exchange, never taken from request input.
+ * - Page tokens encrypted at rest (AES-256-GCM, CHANNEL_ENCRYPTION_KEY);
+ *   pending Page list (with tokens) encrypted too, selection via httpOnly
+ *   cookie hash. Tokens are never logged or returned to the client.
+ * - Tenant isolation: workspace always from session/state row, never input.
+ * - One Page -> one workspace: connected Page claimed elsewhere = conflict.
+ * - Fail closed: missing app id/secret/encryption key/DB => not_configured.
+ * - Connected only after Graph webhook subscription succeeds.
+ * Facebook web server flow has no PKCE; state + code + appsecret_proof
+ * on Graph user-token calls is the equivalent protection here.
+ */
+export const OAUTH_SCOPES = [
+  "pages_show_list",        // list Pages the owner manages (picker)
+  "pages_messaging",        // receive/send Messenger replies
+  "pages_manage_metadata",  // subscribe Page to webhook fields
+  "pages_read_engagement",  // read Page comments (feed webhook)
+  "pages_manage_engagement",// reply/hide/private-reply comments (existing automation)
+] as const;
+export const WEBHOOK_FIELDS = ["messages", "messaging_postbacks", "feed"] as const;
+export const STATE_TTL_MS = 10 * 60_000;
+export const SELECT_COOKIE = "cbot_fb_select";
+
+export type OAuthConfig = { appId: string; appSecret: string; redirectUri: string; graphVersion: string };
+export function oauthConfig(env: Record<string, string | undefined> = process.env): OAuthConfig | null {
+  const meta = getMetaConfig(env);
+  if (!meta.appId || !meta.appSecret || !encryptionConfigured(env)) return null;
+  const explicit = env.META_OAUTH_REDIRECT_URI?.trim();
+  const site = env.NEXT_PUBLIC_SITE_URL?.trim();
+  let redirectUri = explicit || "";
+  if (!redirectUri && site) {
+    try { redirectUri = new URL("/api/meta/oauth/callback", site).toString(); } catch { return null; }
+  }
+  if (!redirectUri) redirectUri = "https://cbot-ivory.vercel.app/api/meta/oauth/callback";
+  try {
+    const u = new URL(redirectUri);
+    if (u.protocol !== "https:" && u.hostname !== "localhost") return null;
+    if (u.pathname !== "/api/meta/oauth/callback") return null;
+  } catch { return null; }
+  return { appId: meta.appId, appSecret: meta.appSecret, redirectUri, graphVersion: meta.graphVersion };
+}
+
+export const hashToken = (t: string) => createHash("sha256").update(t, "utf8").digest("hex");
+export function newState(now = Date.now()) {
+  const state = randomBytes(32).toString("base64url");
+  return { state, stateHash: hashToken(state), expiresAt: new Date(now + STATE_TTL_MS) };
+}
+export type StateRow = { userId: string; workspaceId: string; expiresAt: Date; usedAt: Date | null };
+export function validateState(row: StateRow | null, user: { userId: string; workspaceId: string }, now = Date.now()):
+  { ok: true } | { ok: false; error: string } {
+  if (!row) return { ok: false, error: "state_not_found" };
+  if (row.usedAt) return { ok: false, error: "state_reused" };
+  if (row.expiresAt.getTime() < now) return { ok: false, error: "state_expired" };
+  if (row.userId !== user.userId || row.workspaceId !== user.workspaceId)
+    return { ok: false, error: "state_tenant_mismatch" };
+  return { ok: true };
+}
+
+export function dialogUrl(cfg: OAuthConfig, state: string): string {
+  const u = new URL(`https://www.facebook.com/${cfg.graphVersion}/dialog/oauth`);
+  u.searchParams.set("client_id", cfg.appId);
+  u.searchParams.set("redirect_uri", cfg.redirectUri);
+  u.searchParams.set("state", state);
+  u.searchParams.set("scope", OAUTH_SCOPES.join(","));
+  u.searchParams.set("response_type", "code");
+  return u.toString();
+}
+
+type FetchFn = (url: string, init?: { method?: string; headers?: Record<string, string>; body?: string }) =>
+  Promise<{ ok: boolean; status: number; json: () => Promise<unknown> }>;
+const obj = (v: unknown): Record<string, unknown> => (v && typeof v === "object" ? v as Record<string, unknown> : {});
+const appsecretProof = (token: string, secret: string) =>
+  createHmac("sha256", secret).update(token).digest("hex");
+
+export type GraphResult<T> = { ok: true; data: T } | { ok: false; error: string };
+async function graph<T>(cfg: OAuthConfig, path: string, params: Record<string, string>,
+  fetchFn: FetchFn, method = "GET"): Promise<GraphResult<T>> {
+  const u = new URL(`https://graph.facebook.com/${cfg.graphVersion}/${path}`);
+  const init: { method: string; headers: Record<string, string>; body?: string } =
+    { method, headers: { "Content-Type": "application/x-www-form-urlencoded" } };
+  if (method === "GET") for (const [k, v] of Object.entries(params)) u.searchParams.set(k, v);
+  else init.body = new URLSearchParams(params).toString();
+  try {
+    const res = await fetchFn(u.toString(), init);
+    const data = obj(await res.json().catch(() => ({})));
+    if (!res.ok || data.error) {
+      const e = obj(data.error);
+      return { ok: false, error: `graph_${res.status}_code_${String(e.code ?? "?")}` };
+    }
+    return { ok: true, data: data as T };
+  } catch { return { ok: false, error: "graph_request_failed" }; }
+}
+
+/** code -> short user token -> long-lived user token (best effort). */
+export async function exchangeCode(cfg: OAuthConfig, code: string, fetchFn: FetchFn = fetch as unknown as FetchFn):
+  Promise<GraphResult<{ userToken: string }>> {
+  const short = await graph<{ access_token?: string }>(cfg, "oauth/access_token", {
+    client_id: cfg.appId, client_secret: cfg.appSecret, redirect_uri: cfg.redirectUri, code,
+  }, fetchFn);
+  if (!short.ok) return short;
+  if (!short.data.access_token) return { ok: false, error: "no_access_token" };
+  const long = await graph<{ access_token?: string }>(cfg, "oauth/access_token", {
+    grant_type: "fb_exchange_token", client_id: cfg.appId, client_secret: cfg.appSecret,
+    fb_exchange_token: short.data.access_token,
+  }, fetchFn);
+  return { ok: true, data: { userToken: (long.ok && long.data.access_token) || short.data.access_token } };
+}
+
+export type PendingPage = { id: string; name: string; accessToken: string };
+export async function listManageablePages(cfg: OAuthConfig, userToken: string,
+  fetchFn: FetchFn = fetch as unknown as FetchFn): Promise<GraphResult<{ pages: PendingPage[] }>> {
+  const pages: PendingPage[] = [];
+  let after: string | undefined;
+  for (let i = 0; i < 5; i++) {
+    const r = await graph<{ data?: unknown[]; paging?: { cursors?: { after?: string }; next?: string } }>(
+      cfg, "me/accounts", {
+        fields: "id,name,access_token,tasks", limit: "100",
+        access_token: userToken, appsecret_proof: appsecretProof(userToken, cfg.appSecret),
+        ...(after ? { after } : {}),
+      }, fetchFn);
+    if (!r.ok) return r;
+    for (const raw of r.data.data ?? []) {
+      const p = obj(raw), tasks = Array.isArray(p.tasks) ? p.tasks.map(String) : [];
+      // Only Pages the user can fully manage can grant messaging/webhooks.
+      if (typeof p.id === "string" && typeof p.access_token === "string" && tasks.includes("MANAGE"))
+        pages.push({ id: p.id, name: typeof p.name === "string" ? p.name : p.id, accessToken: p.access_token });
+    }
+    after = r.data.paging?.next ? r.data.paging.cursors?.after : undefined;
+    if (!after) break;
+  }
+  return { ok: true, data: { pages } };
+}
+
+export async function subscribePage(cfg: OAuthConfig, page: PendingPage,
+  fetchFn: FetchFn = fetch as unknown as FetchFn): Promise<GraphResult<{ subscribed: true }>> {
+  const r = await graph<{ success?: boolean }>(cfg, `${page.id}/subscribed_apps`, {
+    subscribed_fields: WEBHOOK_FIELDS.join(","), access_token: page.accessToken,
+    appsecret_proof: appsecretProof(page.accessToken, cfg.appSecret),
+  }, fetchFn, "POST");
+  if (!r.ok) return r;
+  return r.data.success ? { ok: true, data: { subscribed: true } } : { ok: false, error: "subscribe_not_confirmed" };
+}
+export async function unsubscribePage(cfg: OAuthConfig, pageId: string, pageToken: string,
+  fetchFn: FetchFn = fetch as unknown as FetchFn): Promise<boolean> {
+  const r = await graph(cfg, `${pageId}/subscribed_apps`, {
+    access_token: pageToken, appsecret_proof: appsecretProof(pageToken, cfg.appSecret),
+  }, fetchFn, "DELETE");
+  return r.ok;
+}
+
+/** Duplicate-claim guard: a connected Page belongs to exactly one workspace. */
+export function pageClaimDecision(existing: { workspaceId: string; status: string } | null, workspaceId: string):
+  "create" | "update_own" | "conflict" {
+  if (!existing || existing.status !== "connected") return existing?.workspaceId === workspaceId ? "update_own" : "create";
+  return existing.workspaceId === workspaceId ? "update_own" : "conflict";
+}
+
+/** Pending picker payload: tokens only ever stored encrypted. */
+export const encryptPendingPages = (pages: PendingPage[], env?: Record<string, string | undefined>) =>
+  encryptSecret(JSON.stringify(pages), env);
+export function decryptPendingPages(stored: string | null | undefined, env?: Record<string, string | undefined>): PendingPage[] | null {
+  const raw = decryptSecret(stored, env);
+  if (!raw) return null;
+  try {
+    const v = JSON.parse(raw) as unknown;
+    if (!Array.isArray(v)) return null;
+    return v.filter((p): p is PendingPage => Boolean(p && typeof p === "object" &&
+      typeof (p as PendingPage).id === "string" && typeof (p as PendingPage).accessToken === "string"));
+  } catch { return null; }
+}
+export const publicPendingPages = (pages: PendingPage[]) => pages.map(({ id, name }) => ({ id, name }));
+
+/** Webhook routing decision (pure, tested): DB channel first, env legacy second. */
+export function routePage(pageId: string | undefined,
+  channel: { workspaceId: string; status: string; tokenEncrypted: string | null } | null,
+  envPageId: string | undefined, envToken: string | undefined,
+  env?: Record<string, string | undefined>):
+  { kind: "db"; workspaceId: string; pageToken: string } |
+  { kind: "env_legacy"; pageToken: string } | { kind: "reject"; reason: string } {
+  if (!pageId) return { kind: "reject", reason: "no_page_id" };
+  if (channel?.status === "connected") {
+    const token = decryptSecret(channel.tokenEncrypted, env);
+    if (token) return { kind: "db", workspaceId: channel.workspaceId, pageToken: token };
+    // Connected row but token unreadable: env token only if it is that Page.
+    if (envPageId === pageId && envToken) return { kind: "env_legacy", pageToken: envToken };
+    return { kind: "reject", reason: "channel_token_unavailable" };
+  }
+  if (envPageId === pageId && envToken) return { kind: "env_legacy", pageToken: envToken };
+  return { kind: "reject", reason: channel ? "channel_disconnected" : "unknown_page" };
+}

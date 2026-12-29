@@ -3,14 +3,19 @@ import {
   MetaChannelAdapter, getMetaConfig, handleMetaEvent, parseWebhook,
   serverStore, verifySignature, verifyWebhookChallenge,
 } from "@/lib/meta";
-import { flushBatch } from "@/lib/conversation";
-import { loadPrimaryBrain } from "@/lib/brain-db";
+import { flushBatch, emptyEngine, type EngineState } from "@/lib/conversation";
+import { loadBrain, loadPrimaryBrain } from "@/lib/brain-db";
 import { prisma } from "@/lib/db";
 import { modelReply } from "@/lib/model";
 import { HttpMediaAdapters, getMediaConfig } from "@/lib/media";
 import { persistMessengerTurn } from "@/lib/repo";
+import { routePage } from "@/lib/meta-oauth";
 
 export const dynamic = "force-dynamic";
+
+// One in-memory engine per workspace: tenants never share conversations.
+const engines = new Map<string, EngineState>();
+const engineFor = (key: string) => engines.get(key) ?? emptyEngine();
 
 /** Meta webhook verification handshake. Fail closed without verify token. */
 export async function GET(req: Request) {
@@ -24,10 +29,10 @@ export async function GET(req: Request) {
 }
 
 /**
- * Inbound Messenger/comment events. Signature required (401 bad, 503 when
- * META_APP_SECRET unset). Messages batch 4s (Phase 2 engine), then the
- * grounded reply is sent through the adapter — not_configured without a
- * Page token, never a fake send. In-memory store until DB phase.
+ * Inbound Messenger/comment events for any connected Page.
+ * Routing: Page ID -> connected DB channel (workspace + encrypted token),
+ * else env legacy Page (CYBER COVE) -> primary workspace. Unknown or
+ * disconnected Pages are rejected, never answered with another shop's brain.
  */
 export async function POST(req: Request) {
   const config = getMetaConfig();
@@ -39,50 +44,61 @@ export async function POST(req: Request) {
   let payload: unknown;
   try { payload = JSON.parse(raw); } catch { return NextResponse.json({ error: "invalid_json" }, { status: 400 }); }
 
-  const adapter = new MetaChannelAdapter(config);
-  const { brain, workspaceId } = await loadPrimaryBrain();
-  // Engine credit gate mirrors the real DB balance (no demo credits).
   const db = prisma();
-  if (db && workspaceId) {
-    const account = await db.creditAccount.findUnique({ where: { workspaceId } }).catch(() => null);
-    serverStore.engine = { ...serverStore.engine, credits: account?.balance ?? 0,
-      trialDaysLeft: account?.trialEndsAt ? Math.max(0, Math.ceil((account.trialEndsAt.getTime() - Date.now()) / 86400_000)) : 0 };
-  }
   const actions: string[] = [];
   for (const ev of parseWebhook(payload)) {
+    // Prefer the connected row if a disconnected historical row also exists.
+    const channel = db && ev.pageId
+      ? await db.channel.findFirst({ where: { type: "MESSENGER", externalId: ev.pageId, status: "connected" } }).catch(() => null)
+        ?? await db.channel.findFirst({ where: { type: "MESSENGER", externalId: ev.pageId } }).catch(() => null)
+      : null;
+    const route = routePage(ev.pageId, channel, config.pageId, config.pageAccessToken);
+    if (route.kind === "reject") {
+      actions.push(`rejected_${route.reason}`);
+      console.info(JSON.stringify({ event: "meta_webhook_rejected", reason: route.reason, pageId: ev.pageId ?? null }));
+      continue;
+    }
+    const primary = route.kind === "env_legacy" ? await loadPrimaryBrain() : null;
+    const workspaceId = route.kind === "db" ? route.workspaceId : primary?.workspaceId ?? null;
+    const brain = route.kind === "db" ? await loadBrain(route.workspaceId) : primary!.brain;
+    const engineKey = workspaceId ?? `page:${ev.pageId}`;
+    let engine = engineFor(engineKey);
+    if (db && workspaceId) {
+      const account = await db.creditAccount.findUnique({ where: { workspaceId } }).catch(() => null);
+      engine = { ...engine, credits: account?.balance ?? 0,
+        trialDaysLeft: account?.trialEndsAt ? Math.max(0, Math.ceil((account.trialEndsAt.getTime() - Date.now()) / 86400_000)) : 0 };
+    }
+    const adapter = new MetaChannelAdapter({ ...config, pageAccessToken: route.pageToken, pageId: ev.pageId });
     const mediaConfig = getMediaConfig();
     let r;
     try {
-      r = await handleMetaEvent(ev, { engine: serverStore.engine, brain, adapter, dedupe: serverStore.dedupe,
-      expectedPageId: config.pageId, channelStore: serverStore.channelStore,
-      postCommentRules: serverStore.postRules,
-      onLead: (lead) => { serverStore.leads = [lead, ...serverStore.leads].slice(0, 500); },
-      origin: new URL(req.url).origin, media: { adapters: new HttpMediaAdapters(mediaConfig), pricing: mediaConfig } });
+      r = await handleMetaEvent(ev, { engine, brain, adapter, dedupe: serverStore.dedupe,
+        expectedPageId: ev.pageId, channelStore: serverStore.channelStore,
+        postCommentRules: serverStore.postRules,
+        onLead: (lead) => { serverStore.leads = [lead, ...serverStore.leads].slice(0, 500); },
+        origin: new URL(req.url).origin, media: { adapters: new HttpMediaAdapters(mediaConfig), pricing: mediaConfig } });
     } catch (e) {
-      // One bad event must not 500 the batch (Meta would retry everything).
       console.info(JSON.stringify({ event: "meta_event_failed", kind: ev.kind, detail: String(e).slice(0, 160) }));
       actions.push("event_failed_logged"); continue;
     }
-    serverStore.engine = r.engine;
+    engines.set(engineKey, r.engine);
+    if (route.kind === "env_legacy") serverStore.engine = r.engine;
     actions.push(r.action);
-    console.info(JSON.stringify({ event: "meta_webhook", kind: ev.kind, action: r.action, pageId: ev.pageId ?? null }));
+    console.info(JSON.stringify({ event: "meta_webhook", kind: ev.kind, action: r.action, pageId: ev.pageId ?? null, route: route.kind }));
     if (r.action === "batched_15s" && r.conversationId) {
       const convId = r.conversationId, psid = ev.senderId ?? "";
-      // Per-page wait (default 15s = 15000ms); env override only if explicitly set.
       const envWait = process.env.META_BATCH_WAIT_MS;
       const waitMs = envWait !== undefined
         ? Math.min(120_000, Math.max(0, Number(envWait) || 0))
         : Math.min(120_000, Math.max(0, (r.channel?.waitSeconds ?? 4) * 1000));
-      // after() keeps the serverless function alive past the response;
-      // a bare setTimeout+unref is frozen/killed on Vercel (no-reply bug).
       after(async () => {
         if (waitMs) await new Promise((resolve) => setTimeout(resolve, waitMs));
-        const conv = serverStore.engine.conversations.find((c) => c.id === convId);
-        const before = conv?.messages.length ?? 0;
-        serverStore.engine = flushBatch(serverStore.engine, brain, convId, Date.now(), { origin: new URL(req.url).origin });
-        const convAfter = serverStore.engine.conversations.find((c) => c.id === convId);
+        const before = engineFor(engineKey).conversations.find((c) => c.id === convId)?.messages.length ?? 0;
+        const flushed = flushBatch(engineFor(engineKey), brain, convId, Date.now(), { origin: new URL(req.url).origin });
+        engines.set(engineKey, flushed);
+        if (route.kind === "env_legacy") serverStore.engine = flushed;
+        const convAfter = flushed.conversations.find((c) => c.id === convId);
         let replies = convAfter?.messages.slice(before).filter((m) => m.from === "cbot") ?? [];
-        // Real model wording for grounded AI replies; fallback kept on failure.
         const aiReply = replies.find((m) => !m.outbound && m.meta?.startsWith("mock-ai"));
         if (aiReply && ev.text) {
           const history = (convAfter?.messages ?? []).filter((m) => m.from === "customer" || m.from === "cbot")
@@ -104,14 +120,13 @@ export async function POST(req: Request) {
           console.info(JSON.stringify({ event: "meta_reply_none", conversationId: convId }));
         }
         const reply = replies.at(-1);
-        // Persist after sending: customer sees the reply first.
-        // Phase 9: persist conversation/messages/ledger when DB present.
         await persistMessengerTurn({
-          pageId: ev.pageId ?? config.pageId ?? "", psid,
+          pageId: ev.pageId ?? "", psid, expectedWorkspaceId: workspaceId ?? undefined,
           customerText: ev.text, providerMessageId: ev.providerMessageId,
-          replyText: replies.map((m) => m.text).join("\n---\n") || undefined, replyCredit: reply?.meta?.includes("credit 1") ? 1 : 0,
+          replyText: replies.map((m) => m.text).join("\n---\n") || undefined,
+          replyCredit: reply?.meta?.includes("credit 1") ? 1 : 0,
           mode: convAfter?.mode, handoverReason: convAfter?.handoverReason,
-          pageAccessToken: config.pageAccessToken,
+          pageAccessToken: route.pageToken,
         }).catch((e) => console.info(JSON.stringify({ event: "meta_persist_failed", detail: String(e).slice(0, 160) })));
       });
     }

@@ -25,7 +25,8 @@ export type LedgerRow = { id: string; note: string | null; type: string; credits
 export type DashboardData = {
   orders: OrderRow[]; conversations: ConversationRow[]; products: ProductRow[]; customers: number;
   account: { balance: number; trialEndsAt: Date | null; ledger: LedgerRow[] } | null;
-  channels: { id: string; type: string; externalId: string; aiEnabled: boolean; waitSeconds: number }[];
+  channels: { id: string; type: string; externalId: string; aiEnabled: boolean; waitSeconds: number;
+    displayName: string | null; status: string; connectedAt: Date | null }[];
   notifications: { id: string; body: string; type: string; doneAt: Date | null; createdAt: Date }[];
   announcements: { id: string; title: string; body: string; kind: string }[];
   activity: { id: string; body: string; type: string; createdAt: Date }[];

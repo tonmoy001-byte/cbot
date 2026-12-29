@@ -167,6 +167,25 @@ model Channel {
   salesReportingEnabled Boolean @default(true)
   commentRules Json?
   postCommentRules Json?
+  displayName String?
+  status String @default("connected")
+  scopes Json?
+  connectedAt DateTime?
+  disconnectedAt DateTime?
+}
+// Facebook OAuth connect state: hash only, workspace+user bound, expiring,
+// single use. Pending Page picker payload is AES-256-GCM encrypted.
+model OAuthState {
+  id String @id @default(cuid())
+  stateHash String @unique
+  selectionHash String? @unique
+  workspaceId String
+  userId String
+  pendingPagesEncrypted String?
+  expiresAt DateTime
+  usedAt DateTime?
+  createdAt DateTime @default(now())
+  @@index([workspaceId,expiresAt])
 }
 model Customer {
   id String @id @default(cuid())

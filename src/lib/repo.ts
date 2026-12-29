@@ -118,11 +118,15 @@ export async function persistMessengerTurn(input: {
   pageId: string; psid: string; customerText?: string; providerMessageId?: string;
   replyText?: string; replyCredit?: number; mode?: "ai" | "human"; handoverReason?: string;
   order?: { productName: string; qty: number; subtotal: number; delivery: number; discount: number; total: number; name: string; phone: string; address: string; zone: string };
-  pageAccessToken?: string;
+  pageAccessToken?: string; expectedWorkspaceId?: string;
 }): Promise<{ persisted: boolean; workspaceId?: string; conversationId?: string }> {
   const db = prisma();
   if (!db || !input.pageId || !input.psid) return { persisted: false };
-  let channel = await db.channel.findFirst({ where: { type: "MESSENGER", externalId: input.pageId } });
+  let channel = await db.channel.findFirst({ where: { type: "MESSENGER", externalId: input.pageId, status: "connected" } })
+    ?? await db.channel.findFirst({ where: { type: "MESSENGER", externalId: input.pageId } });
+  // Tenant guard: never persist into a different workspace than routed.
+  if (channel && input.expectedWorkspaceId && channel.workspaceId !== input.expectedWorkspaceId)
+    return { persisted: false };
   if (!channel) {
     const slug = process.env.CBOT_WORKSPACE_SLUG?.trim() || "cbot-shop";
     const workspace = await db.workspace.upsert({

@@ -1,62 +1,125 @@
 import Shell from "@/components/Shell";
+import { cookies } from "next/headers";
 import { dashboardSummary, requireDashboardUser } from "@/lib/dashboard-data";
-import { defaultCommentRules, getMetaConfig, metaHealth } from "@/lib/meta";
+import { defaultCommentRules } from "@/lib/meta";
+import { OAUTH_SCOPES, SELECT_COOKIE, decryptPendingPages, hashToken, oauthConfig, publicPendingPages } from "@/lib/meta-oauth";
+import { prisma } from "@/lib/db";
+import { roleAtLeast } from "@/lib/auth";
 
 export const dynamic = "force-dynamic";
 
-export default async function Page() {
+const REASONS: Record<string, string> = {
+  forbidden: "Only workspace owner/admin can connect a Page.",
+  not_configured: "Facebook connect is not configured on the server yet (Meta app or encryption key missing).",
+  facebook_denied: "Facebook login was cancelled or denied. Nothing was connected.",
+  missing_code_or_state: "Facebook returned without a code. Try again.",
+  state_not_found: "Connect link expired or invalid. Start again.",
+  state_reused: "That connect link was already used. Start again.",
+  state_expired: "Connect link expired. Start again.",
+  state_tenant_mismatch: "Connect link belongs to another account/workspace. Start again from this workspace.",
+  code_exchange_failed: "Facebook code exchange failed. Check the redirect URI in Meta app settings, then try again.",
+  page_list_failed: "Could not list your Pages from Facebook. Try again.",
+  no_manageable_page: "No Page found where you have full manage access. You need admin/manage access to the Page.",
+  encryption_unavailable: "Server encryption key missing, so the Page token cannot be stored safely. Nothing was connected.",
+  selection_expired: "Page selection expired. Connect again.",
+  page_not_in_selection: "That Page was not in your Facebook selection.",
+  page_already_connected_elsewhere: "This Page is already connected to another cbot workspace. Disconnect it there first.",
+  webhook_subscribe_failed: "Facebook webhook subscription failed, so the Page was not marked connected. Check Page permissions and try again.",
+  channel_not_found: "Channel not found in this workspace.",
+};
+
+export default async function Page({ searchParams }: { searchParams: Promise<{ connect?: string; reason?: string }> }) {
   const user = await requireDashboardUser();
   const data = await dashboardSummary(user);
-  const channels = data?.channels ?? [];
-  const health = metaHealth(getMetaConfig());
-  const rows: [string, boolean, string][] = [
-    ["META_WEBHOOK_VERIFY_TOKEN", health.webhookVerifyTokenSet, "Webhook handshake token you invent and paste in Meta app + env"],
-    ["META_APP_SECRET", health.appSecretSet, "Validates X-Hub-Signature-256 on every webhook POST"],
-    ["PAGE_ACCESS_TOKEN", health.pageAccessTokenSet, "Page token for sending replies — user-only, secure env entry"],
-    ["META_PAGE_ID", health.pageIdSet, "Connected Facebook Page id"],
-  ];
+  const channels = (data?.channels ?? []).filter((c) => c.type === "MESSENGER");
+  const connected = channels.filter((c) => c.status === "connected");
+  const { connect, reason } = await searchParams;
+  const canConnect = roleAtLeast(user.role, "ADMIN");
+  const configured = Boolean(oauthConfig());
+
+  let pending: { id: string; name: string }[] = [];
+  if (connect === "select") {
+    const selection = (await cookies()).get(SELECT_COOKIE)?.value;
+    const db = prisma();
+    if (selection && db) {
+      const row = await db.oAuthState.findUnique({ where: { selectionHash: hashToken(selection) } }).catch(() => null);
+      if (row && row.userId === user.userId && row.workspaceId === user.workspaceId && row.expiresAt > new Date())
+        pending = publicPendingPages(decryptPendingPages(row.pendingPagesEncrypted) ?? []);
+    }
+  }
+
   return <Shell title="Channels">
+    {connect === "done" && <p className="mt-6 rounded-2xl border border-line bg-tint px-4 py-3 text-sm font-semibold" role="status">Facebook Page connected. Messenger replies will use this Page.</p>}
+    {connect === "disconnected" && <p className="mt-6 rounded-2xl border border-line bg-tint px-4 py-3 text-sm font-semibold" role="status">Page disconnected and webhook unsubscribed.</p>}
+    {connect === "disconnected_local" && <p className="mt-6 rounded-2xl border border-line bg-tint-warm px-4 py-3 text-sm font-semibold" role="status">Page disconnected in cbot and token wiped. Facebook unsubscribe was not confirmed; check Meta app webhook subscriptions if messages still arrive.</p>}
+    {connect === "error" && <p className="mt-6 rounded-2xl border border-line bg-tint-warm px-4 py-3 text-sm font-semibold" role="alert">{REASONS[reason ?? ""] ?? "Facebook connect failed. Nothing was connected."}</p>}
+
     <section className="mt-6 grid gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
       <article className="min-w-0 rounded-3xl border border-line bg-card p-6">
         <p className="text-sm font-semibold text-muted">Facebook Messenger</p>
-        <h2 className="mt-2 text-2xl font-black">{health.status === "not_connected" ? "Not connected" : "Token present — unverified"}</h2>
-        <p className="mt-2 text-sm leading-6 text-muted">{health.note} Phase 3 code is ready and fail-closed: without keys, sends return <code>not_configured</code> and the webhook rejects unsigned posts. Conversations appear in Inbox after Meta delivers them.</p>
-        <ul className="mt-4 space-y-2">
-          {rows.map(([name, set, why]) => <li key={name} className="rounded-xl bg-paper px-3 py-2 text-sm">
-            <span className="flex flex-wrap justify-between gap-2"><code className="break-all font-semibold">{name}</code><b>{set ? "Set in env" : "Not set"}</b></span>
-            <span className="mt-1 block text-muted">{why}</span></li>)}
-        </ul>
-        <p className="mt-4 break-all text-sm text-muted">Webhook URL: <code>/api/meta/webhook</code> on your deployed domain · Health: <code>/api/meta/health</code></p>
+        <h2 className="mt-2 text-2xl font-black">{connected.length ? `${connected.length} Page${connected.length > 1 ? "s" : ""} connected` : "Connect your Facebook Page"}</h2>
+        <p className="mt-2 text-sm leading-6 text-muted">
+          Log in with Facebook, choose your Page, and cbot answers Messenger customers from your catalog.
+          We ask only for Page messaging and comment permissions, not business or Instagram access.
+        </p>
+        {canConnect
+          ? configured
+            ? <a href="/api/meta/oauth/start" className="mt-5 inline-flex min-h-11 items-center rounded-xl bg-moss px-5 py-2.5 text-sm font-bold text-white hover:bg-moss-deep">Connect Facebook Page</a>
+            : <p className="mt-5 text-sm font-semibold text-danger">Server not configured for Facebook connect yet. Owner: set Meta app env and encryption key (docs/facebook-connect.md).</p>
+          : <p className="mt-5 text-sm text-muted">Ask a workspace owner/admin to connect the Page.</p>}
+        <p className="mt-4 text-sm leading-6 text-muted">Until Meta App Review is approved, only app admins/testers can connect and message through the app. Public shop owners work after review and publish.</p>
       </article>
+
       <article className="min-w-0 rounded-3xl border border-line bg-card p-6">
-        <h2 className="text-xl font-bold">Connect steps (owner only)</h2>
-        <ol className="mt-3 list-decimal space-y-2 pl-5 text-sm leading-6">
-          <li>Create a Meta app (Business type) and add Messenger product.</li>
-          <li>Connect your Facebook Page, generate Page access token.</li>
-          <li>Set webhook callback to your domain + <code>/api/meta/webhook</code>, subscribe to messages, messaging_postbacks, feed.</li>
-          <li>Put values in server env only — never in chat, never in git. Names are in <code>.env.example</code>.</li>
-          <li>Request app review permissions: pages_messaging, pages_manage_metadata, pages_read_engagement, pages_manage_engagement.</li>
-          <li>Full guide: <code>docs/meta-setup.md</code> in the repo.</li>
-        </ol>
-        <p className="mt-3 text-sm text-muted">24h rule enforced in code: standard replies outside Meta&apos;s 24-hour window are blocked as <code>window_expired</code>.</p>
+        <h2 className="text-xl font-bold">Permissions we request</h2>
+        <ul className="mt-3 space-y-2 text-sm leading-6">
+          <li className="rounded-xl bg-paper px-3 py-2"><code className="font-semibold">pages_show_list</code> — list Pages you manage so you can pick one.</li>
+          <li className="rounded-xl bg-paper px-3 py-2"><code className="font-semibold">pages_messaging</code> — receive and reply to Messenger customers.</li>
+          <li className="rounded-xl bg-paper px-3 py-2"><code className="font-semibold">pages_manage_metadata</code> — subscribe the Page to cbot webhooks.</li>
+          <li className="rounded-xl bg-paper px-3 py-2"><code className="font-semibold">pages_read_engagement</code> + <code className="font-semibold">pages_manage_engagement</code> — read and reply to Page comments.</li>
+        </ul>
+        <p className="mt-3 text-sm text-muted">No business portfolio, Instagram, posting, or ads access. Disconnect any time below; the stored Page token is wiped.</p>
       </article>
     </section>
+
+    {connect === "select" && (
+      <section className="mt-4 rounded-3xl border border-line bg-card p-6" aria-label="Choose Facebook Page">
+        <h2 className="text-xl font-bold">Choose the Page to connect</h2>
+        {pending.length === 0
+          ? <p className="mt-2 text-sm text-muted">Selection expired. <a className="font-semibold text-moss-deep underline" href="/api/meta/oauth/start">Connect again</a>.</p>
+          : <ul className="mt-3 space-y-2">{pending.map((p) => (
+              <li key={p.id} className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-paper px-4 py-3">
+                <span className="min-w-0"><b className="block truncate">{p.name}</b><span className="text-sm text-muted">Page ID {p.id}</span></span>
+                <form method="post" action="/api/meta/oauth/select">
+                  <input type="hidden" name="pageId" value={p.id} />
+                  <button type="submit" className="min-h-11 rounded-xl bg-moss px-4 py-2 text-sm font-bold text-white hover:bg-moss-deep">Connect this Page</button>
+                </form>
+              </li>))}</ul>}
+      </section>
+    )}
+
     <section className="mt-4 rounded-3xl border border-line bg-card p-6">
-      <h2 className="text-xl font-bold">Connected channels ({channels.length})</h2>
+      <h2 className="text-xl font-bold">Connected Pages ({connected.length})</h2>
       {channels.length === 0
-        ? <p className="mt-2 text-sm text-muted">No channel row yet. It is created when the first Messenger message arrives for your Page.</p>
+        ? <p className="mt-2 text-sm text-muted">No Facebook Page connected to this workspace yet.</p>
         : <ul className="mt-3 space-y-2 text-sm">{channels.map((c) => (
-            <li key={c.id} className="rounded-xl bg-paper px-3 py-2">
-              <b>{c.type}</b> · Page {c.externalId} · AI {c.aiEnabled ? "on" : "off"} · wait {c.waitSeconds}s
+            <li key={c.id} className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-paper px-4 py-3">
+              <span className="min-w-0">
+                <b className="block truncate">{c.displayName ?? "Facebook Page"}</b>
+                <span className="text-muted">Page ID {c.externalId} · {c.status} · AI {c.aiEnabled ? "on" : "off"}</span>
+              </span>
+              {c.status === "connected" && canConnect && (
+                <form method="post" action="/api/meta/oauth/disconnect">
+                  <input type="hidden" name="channelId" value={c.id} />
+                  <button type="submit" className="min-h-11 rounded-xl border border-line bg-card px-4 py-2 text-sm font-bold hover:bg-paper">Disconnect</button>
+                </form>)}
             </li>))}</ul>}
+      <p className="mt-3 text-sm text-muted">Scopes: {OAUTH_SCOPES.join(", ")}. One Page can belong to only one cbot workspace.</p>
     </section>
+
     <section id="comments" className="mt-4 rounded-3xl border border-line bg-card p-6">
-      <h2 className="text-xl font-bold">Facebook comments automation (gated)</h2>
-      <p className="mt-2 text-sm leading-6 text-muted">Logic is built and tested; actions run only with a Page token. Keyword comments ({defaultCommentRules.keywordPrivate.join(", ")}) get a private reply, spam words get hidden, others get a public auto-reply with AI disclosure.</p>
-      <ul className="mt-3 space-y-2 text-sm">
-        <li className="rounded-xl bg-paper px-3 py-2"><b>Auto-reply:</b> {defaultCommentRules.autoReplyText}</li>
-        <li className="rounded-xl bg-paper px-3 py-2"><b>Private reply:</b> {defaultCommentRules.privateText}</li>
-      </ul>
+      <h2 className="text-xl font-bold">Facebook comments automation</h2>
+      <p className="mt-2 text-sm leading-6 text-muted">Runs only for a connected Page. Keyword comments ({defaultCommentRules.keywordPrivate.join(", ")}) get a private reply, spam words get hidden, others get a public auto-reply with AI disclosure.</p>
     </section>
   </Shell>;
 }
