@@ -1,4 +1,4 @@
-import { answer, bdt, findDelivery, findProduct, quote, type Brain } from "./catalog";
+import { adjustStock, answer, bdt, findDelivery, findProduct, quote, recordUnknown, renderSavedReply, suggestSavedReply, type Brain, type UnknownRecord } from "./catalog";
 import { categoryProducts, detailsLine, normalizeWelcome, orderPagePath, parsePayload, productCard, productCards, receiptCard, resolveWelcome, seedWelcome, shortProductLine, type Outbound, type WelcomeConfig } from "./sequence";
 
 export type Mode = "ai" | "human";
@@ -12,10 +12,11 @@ export type Conversation = {
 };
 export type Order = {
   id: string; conversationId: string; customer: string; phone: string; address: string;
-  productName: string; qty: number; subtotal: number; delivery: number; discount: number; total: number;
+  productName: string; qty: number; subtotal: number; delivery: number | null; discount: number; total: number;
   zone: string; status: "pending" | "confirmed" | "shipped" | "delivered" | "cancelled"; at: number;
+  productId?: string; variant?: string | null; statusPath?: string; deliveryChargeLater?: boolean;
 };
-export type LedgerLine = { id: string; type: "ai-reply" | "saved-reply" | "clarify" | "failed-ai" | "handover" | "photo-match" | "voice-note" | "media-failed" | "topup" | "welcome-sequence"; credits: number; balanceAfter: number; note: string; at: number };
+export type LedgerLine = { id: string; type: "ai-reply" | "saved-reply" | "clarify" | "failed-ai" | "handover" | "photo-match" | "voice-note" | "media-failed" | "topup" | "welcome-sequence" | "auto-suggest"; credits: number; balanceAfter: number; note: string; at: number };
 export type FeedItem = { id: string; kind: "notification" | "activity"; text: string; at: number };
 export type EngineState = {
   conversations: Conversation[]; orders: Order[]; ledger: LedgerLine[]; feed: FeedItem[];
@@ -25,6 +26,9 @@ export type EngineState = {
   lowBalanceThreshold?: number; lowBalanceAlerted?: boolean;
   trialEndsAt?: number | null; hasPaidTopup?: boolean; addonInterest?: string[];
   welcome?: WelcomeConfig;
+  unknowns?: UnknownRecord[]; autoSuggest?: boolean;
+  teach?: import("./teach").TeachState;
+  whatsappSub?: { status: "active" | "expired"; startedAt: number; expiresAt: number; months: number; pricePerMonthBdt: number; source?: string; reminderQueuedFor?: number } | null;
 };
 export const BATCH_MS = 15_000;
 export const AI_REPLY_CREDIT = 1;
@@ -35,7 +39,7 @@ const feed = (s: EngineState, kind: FeedItem["kind"], text: string, at: number) 
 
 export function seedEngine(now = Date.now()): EngineState {
   return {
-    credits: 50, welcome: seedWelcome, assistantStopped: false, trialDaysLeft: 7, topups: [], lowBalanceThreshold: 20, lowBalanceAlerted: false, trialEndsAt: now + 7 * 86400_000, hasPaidTopup: false, addonInterest: [],
+    credits: 50, welcome: seedWelcome, unknowns: [], autoSuggest: true, assistantStopped: false, trialDaysLeft: 7, topups: [], lowBalanceThreshold: 20, lowBalanceAlerted: false, trialEndsAt: now + 7 * 86400_000, hasPaidTopup: false, addonInterest: [],
     conversations: [
       { id: "c1", customer: "Rahim (demo customer)", channel: "Messenger (simulated)", mode: "ai", status: "open", unread: 1,
         messages: [{ id: "m1", from: "customer", text: "Assalamu alaikum, earbuds dam koto?", at: now - 60_000 }],
@@ -79,7 +83,7 @@ export const outboundText = (o: Outbound): string =>
   : o.kind === "media" ? (o.caption ?? `[${o.media}]`)
   : o.cards.map((c) => `${c.title} — ${c.subtitle}`).join("\n");
 const outboundMessage = (o: Outbound, at: number): Message =>
-  ({ id: id("m"), from: "cbot", text: outboundText(o), at, outbound: o, meta: `${o.source} · credit 0` });
+  ({ id: id("m"), from: "cbot", text: outboundText(o), at, outbound: o, meta: `${o.source} · credit 0${o.delayMs ? ` · delay ${o.delayMs}ms` : ""}` });
 
 /** First-message welcome, once per customer. Free; returns state unchanged if already sent/off. */
 export function maybeWelcome(s: EngineState, brain: Brain, convId: string, now = Date.now(), origin?: string): EngineState {
@@ -180,6 +184,16 @@ export function flushBatch(s: EngineState, brain: Brain, convId: string, now = D
     ? { mode: "human", status: "needs-you", autoRevertAt: now + 30 * 60_000, handoverReason: r.facts.join(", "), unknownCount: 0 }
     : { mode: "ai", status: "open", autoRevertAt: null, handoverReason: undefined, unknownCount });
   next = patchConv(next, convId, (c) => ({ ...c, messages: [...c.messages, { id: id("m"), from: "cbot", text: r.text, at: now, meta: `${r.source} · ${r.lang} · credit ${charge} · AI disclosed (demo)` }] }));
+  if (r.source === "clarify") {
+    const withUnknown = recordUnknown({ ...brain, unknowns: next.unknowns ?? brain.unknowns ?? [] }, joined, now);
+    next = { ...next, unknowns: withUnknown.unknowns };
+    brain.unknowns = withUnknown.unknowns;
+  }
+  const savedProductIds = r.facts.filter((f) => f.startsWith("saved-product:")).map((f) => f.slice(14));
+  if (savedProductIds.length) {
+    const cards = savedProductIds.flatMap((pid) => brain.products.filter((x) => x.id === pid)).map((x) => productCard(x, opts.origin));
+    if (cards.length) next = patchConv(next, convId, (c) => ({ ...c, messages: [...c.messages, outboundMessage({ kind: "cards", cards, free: true, source: "saved-reply-products" }, now)] }));
+  }
   const matched = findProduct(joined, brain);
   if (matched && r.source === "mock-ai") {
     const cardOut: Outbound = { kind: "cards", cards: [productCard(matched, opts.origin)], free: true, source: "product-card" };
@@ -193,6 +207,36 @@ export function flushBatch(s: EngineState, brain: Brain, convId: string, now = D
   return next;
 }
 
+/** Send a saved reply (any mode): variables rendered, limits enforced, product cards attached, free ledger line. */
+export function sendSavedReply(s: EngineState, brain: Brain, convId: string, replyId: string,
+  vars: Record<string, string> = {}, now = Date.now(), origin?: string): { state: EngineState; error?: string } {
+  const reply = brain.savedReplies.find((r) => r.id === replyId || r.shortcut === replyId.replace(/^\//, ""));
+  if (!reply) return { state: s, error: "Saved reply not found." };
+  if ((reply.productIds?.length ?? 0) > 10) return { state: s, error: "max 10 products per reply" };
+  if (1 + (reply.messages?.length ?? 0) > 5) return { state: s, error: "max 5 messages per reply" };
+  const conv = s.conversations.find((c) => c.id === convId);
+  const rendered = renderSavedReply(reply, { customer: conv?.customer ?? "", name: conv?.customer ?? "", ...vars });
+  if (!rendered.ok) return { state: s, error: rendered.error };
+  let next = patchConv(s, convId, (c) => ({ ...c, unread: 0, messages: [...c.messages,
+    ...rendered.messages.map((text) => ({ id: id("m"), from: "human" as const, text, at: now, meta: `saved-reply /${reply.shortcut ?? reply.trigger} · credit 0` }))] }));
+  const cards = (reply.productIds ?? []).flatMap((pid) => brain.products.filter((x) => x.id === pid)).map((x) => productCard(x, origin));
+  if (cards.length) next = patchConv(next, convId, (c) => ({ ...c, messages: [...c.messages, outboundMessage({ kind: "cards", cards, free: true, source: "saved-reply-products" }, now)] }));
+  next = { ...next, ledger: [{ id: id("l"), type: "saved-reply" as const, credits: 0, balanceAfter: next.credits, note: `Saved reply sent: ${reply.name ?? reply.trigger} (${reply.scope ?? "shared"})`, at: now }, ...next.ledger] };
+  return { state: feed(next, "activity", `Saved reply sent free: ${reply.name ?? reply.trigger}.`, now) };
+}
+/** Deterministic auto-suggest chip action: toggle-gated, 0-credit ledger line, sends the saved reply. */
+export function applyAutoSuggest(s: EngineState, brain: Brain, convId: string, now = Date.now(), origin?: string): { state: EngineState; error?: string; chip?: string } {
+  if (s.autoSuggest === false || brain.autoSuggest === false) return { state: s, error: "Auto-suggest is off." };
+  const conv = s.conversations.find((c) => c.id === convId);
+  const lastCustomer = [...(conv?.messages ?? [])].reverse().find((m) => m.from === "customer");
+  const suggestion = lastCustomer ? suggestSavedReply(lastCustomer.text, brain) : null;
+  if (!suggestion) return { state: s, error: "No saved-reply suggestion for the last customer message." };
+  const sent = sendSavedReply(s, brain, convId, suggestion.reply.id, {}, now, origin);
+  if (sent.error) return sent;
+  const next = { ...sent.state, ledger: [{ id: id("l"), type: "auto-suggest" as const, credits: 0, balanceAfter: sent.state.credits,
+    note: `Auto-suggest deterministic: ${suggestion.chip} (score ${suggestion.score})`, at: now }, ...sent.state.ledger] };
+  return { state: next, chip: suggestion.chip };
+}
 export function humanReply(s: EngineState, convId: string, text: string, now = Date.now()): EngineState {
   const next = patchConv(s, convId, (c) => ({ ...c, unread: 0, messages: [...c.messages, { id: id("m"), from: "human", text, at: now }] }));
   return feed(next, "activity", "Human reply sent (simulated).", now);
@@ -220,29 +264,36 @@ export function markRead(s: EngineState, convId: string): EngineState {
   return patchConv(s, convId, (c) => ({ ...c, unread: 0 }));
 }
 
-export type OrderInput = { conversationId: string; productId: string; qty: number; zone: string; discountReq: number; name: string; phone: string; address: string };
+export type OrderInput = { conversationId: string; productId: string; qty: number; zone?: string; discountReq: number; name: string; phone: string; address: string; variant?: string; offerCode?: string; origin?: string };
 export function createOrder(s: EngineState, brain: Brain, input: OrderInput, now = Date.now()): { state: EngineState; error?: string; order?: Order } {
   const product = brain.products.find((p) => p.id === input.productId) ?? findProduct(input.productId, brain);
   if (!product) return { state: s, error: "Product not in catalog — order not created." };
   if (product.stock < input.qty) return { state: s, error: `Stock ${product.stock} only — order not created, stock not invented.` };
   if (!/^01[3-9]\d{8}$/.test(input.phone.replace(/[\s-]/g, ""))) return { state: s, error: "Valid BD mobile needed (01XXXXXXXXX)." };
   if (!input.name.trim() || !input.address.trim()) return { state: s, error: "Name and address needed." };
-  const rule = findDelivery(input.zone, brain);
-  if (!rule) return { state: s, error: "Delivery zone needed (Dhaka / outside Dhaka) — total not guessed." };
-  const q = quote(product, input.qty, rule, input.discountReq, brain);
+  const rule = input.zone ? findDelivery(input.zone, brain) : null; // unset zone: order arrives, charge later
+  // Operator discount (discountReq from dashboard) is capped; a public offer code also works.
+  const q = quote(product, input.qty, rule, input.discountReq, brain, input.offerCode ? { offerCode: input.offerCode } : { internal: true });
+  const stockError = adjustStock(brain, [{ productId: product.id, variant: input.variant, qty: input.qty }], -1);
+  if (stockError) return { state: s, error: stockError };
   const order: Order = {
     id: id("ORD-"), conversationId: input.conversationId, customer: input.name, phone: input.phone, address: input.address,
-    productName: product.name, qty: input.qty, subtotal: q.subtotal, delivery: q.delivery!, discount: q.discount,
-    total: q.total!, zone: rule.zone, status: "pending", at: now,
+    productName: product.name, qty: input.qty, subtotal: q.subtotal, delivery: q.delivery, discount: q.discount,
+    total: q.subtotal + (q.delivery ?? 0) - q.discount, zone: rule?.zone ?? "Unset — charge later", status: "pending", at: now,
+    productId: product.id, variant: input.variant ?? null, deliveryChargeLater: !rule,
   };
+  order.statusPath = `/order/status/${order.id}`;
   let next: EngineState = { ...s, orders: [order, ...s.orders] };
-  next = patchConv(next, input.conversationId, (c) => ({ ...c, messages: [...c.messages, { id: id("m"), from: "cbot", text: `Order received (demo, COD): ${order.id} — ${product.name} × ${input.qty}, subtotal ${bdt(q.subtotal)}, delivery ${q.delivery === 0 ? "free" : bdt(q.delivery!)}, discount ${bdt(q.discount)} (cap ${bdt(q.cap)}), total ${bdt(q.total!)}. Human will confirm.`, at: now, meta: "order receipt · demo" }] }));
-  const receipt: Outbound = { kind: "cards", cards: [receiptCard(order)], free: true, source: "receipt-card" };
+  next = patchConv(next, input.conversationId, (c) => ({ ...c, messages: [...c.messages, { id: id("m"), from: "cbot", text: `Order received (demo, COD): ${order.id} — ${product.name} × ${input.qty}, subtotal ${bdt(q.subtotal)}, delivery ${q.delivery === null ? "zone unset — charge later" : q.delivery === 0 ? "free" : bdt(q.delivery)}, discount ${bdt(q.discount)} (cap ${bdt(q.cap)}), total ${bdt(order.total)}. Human will confirm.`, at: now, meta: "order receipt · demo" }] }));
+  const receipt: Outbound = { kind: "cards", cards: [receiptCard(order, order.statusPath, input.origin)], free: true, source: "receipt-card" };
   next = patchConv(next, input.conversationId, (c) => ({ ...c, messages: [...c.messages, outboundMessage(receipt, now)] }));
   next = feed(next, "notification", `New order ${order.id}: ${bdt(order.total)} COD (demo).`, now);
   return { state: next, order };
 }
-export function setOrderStatus(s: EngineState, orderId: string, status: Order["status"], now = Date.now()): EngineState {
+export function setOrderStatus(s: EngineState, orderId: string, status: Order["status"], now = Date.now(), brain?: Brain): EngineState {
+  const prev = s.orders.find((o) => o.id === orderId);
+  if (brain && prev && status === "cancelled" && prev.status !== "cancelled" && prev.productId)
+    adjustStock(brain, [{ productId: prev.productId, variant: prev.variant, qty: prev.qty }], 1); // restore stock
   const next = { ...s, orders: s.orders.map((o) => (o.id === orderId ? { ...o, status } : o)) };
   return feed(next, "activity", `Order ${orderId} → ${status} (demo).`, now);
 }

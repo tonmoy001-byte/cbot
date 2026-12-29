@@ -2,7 +2,9 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { demoShop, navGroups } from "@/lib/seed";
+import { demoAnnouncements, demoShop, navGroups } from "@/lib/seed";
+import { announcementViews, markAnnouncementRead, navForPreset, openNotificationCount, type TeamPresetName } from "@/lib/complete";
+import { seedOps2 } from "@/lib/ops2";
 import Icon from "./icons";
 
 const iconFor: Record<string, string> = {
@@ -13,13 +15,22 @@ const iconFor: Record<string, string> = {
   "Business profile": "building", "Setup checklist": "check", Channels: "plug", "Credits + usage": "coins",
   Billing: "card", "Team + calls": "phone", Developers: "code", Inventory: "warehouse", Help: "help", Feedback: "message", Operations: "grid", "Welcome sequence": "zap",
 };
-const badgeFor: Record<string, string> = { Inbox: "1", Notifications: "3", Orders: "0" };
+// Real derived badge: open items in the (demo) notifications queue — not hardcoded.
+const openNotifications = openNotificationCount(seedOps2().notifications);
+const badgeFor: Record<string, string> = { Notifications: String(openNotifications) };
 
 export default function Shell({ title, children }: { title: string; children: React.ReactNode }) {
   const pathname = usePathname();
   const [query, setQuery] = useState("");
   const [onDuty, setOnDuty] = useState(true);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [preset, setPreset] = useState<TeamPresetName>("owner");
+  const [readIds, setReadIds] = useState<string[]>(() => {
+    try { return JSON.parse(window.localStorage.getItem("cbot-ann-read") ?? "[]"); } catch { return []; }
+  });
+  const ann = announcementViews(demoAnnouncements, readIds);
+  const markRead = (id: string) => { const next = markAnnouncementRead(readIds, id); setReadIds(next);
+    try { window.localStorage.setItem("cbot-ann-read", JSON.stringify(next)); } catch { /* demo */ } };
   const searchRef = useRef<HTMLInputElement>(null);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -28,10 +39,10 @@ export default function Shell({ title, children }: { title: string; children: Re
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, []);
-  const groups = useMemo(() => navGroups.map((g) => ({
+  const groups = useMemo(() => navForPreset(navGroups, preset).map((g) => ({
     ...g,
     items: g.items.filter(([label]) => label.toLowerCase().includes(query.trim().toLowerCase())),
-  })).filter((g) => g.items.length > 0), [query]);
+  })).filter((g) => g.items.length > 0), [query, preset]);
 
   const sidebar = (
     <div className="flex h-full flex-col">
@@ -97,10 +108,15 @@ export default function Shell({ title, children }: { title: string; children: Re
                 <span className={`h-2 w-2 rounded-full ${onDuty ? "live-dot bg-moss" : "bg-muted"}`} />
                 {onDuty ? "On duty" : "Off duty"}
               </button>
-              <Link href="/dashboard/credits" aria-label="Notifications, 3 unread demo" className="relative flex h-9 w-9 items-center justify-center rounded-lg border border-line bg-card text-sidebar-text hover:text-ink">
+              <Link href="/dashboard/operations#queue" aria-label={`Notifications, ${openNotifications} open (demo queue)`} className="relative flex h-9 w-9 items-center justify-center rounded-lg border border-line bg-card text-sidebar-text hover:text-ink">
                 <Icon name="bell" className="h-[18px] w-[18px]" />
-                <span className="absolute right-1.5 top-1.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-moss px-1 text-[10px] font-bold text-white">3</span>
+                {openNotifications > 0 && <span className="absolute right-1.5 top-1.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-moss px-1 text-[10px] font-bold text-white">{openNotifications}</span>}
               </Link>
+              <label className="sr-only" htmlFor="preset">Team preset (nav filter demo)</label>
+              <select id="preset" value={preset} onChange={(e) => setPreset(e.target.value as TeamPresetName)}
+                className="rounded-full border border-line bg-card px-3 py-2 text-sm font-semibold">
+                {["owner","admin","manager","sales","support","caller","viewer"].map((p) => <option key={p} value={p}>{p}</option>)}
+              </select>
               <Link href="/dashboard/billing" className="tabular rounded-full border border-line bg-card px-3.5 py-2 text-sm font-semibold hover:border-moss hover:text-moss">
                 {demoShop.credits} credits
               </Link>
@@ -118,6 +134,12 @@ export default function Shell({ title, children }: { title: string; children: Re
               Open inbox <Icon name="arrow" className="h-4 w-4" />
             </Link>
           </div>
+          {ann.banner && <div className="mt-4 flex flex-wrap items-center gap-2 rounded-2xl border border-line bg-card p-3 text-sm" role="status">
+            <b>{ann.banner.title}</b><span className="text-muted">{ann.banner.body}</span>
+            <button className="ml-auto rounded-full border border-line bg-paper px-3 py-1 font-semibold" onClick={() => markRead(ann.banner!.id)}>Mark read</button></div>}
+          {ann.popup && <div className="mt-4 flex flex-wrap items-center gap-2 rounded-2xl border border-line bg-tint p-3 text-sm" role="dialog" aria-label="Announcement">
+            <b>{ann.popup.title}</b><span className="text-muted">{ann.popup.body}</span>
+            <button className="ml-auto rounded-full border border-line bg-card px-3 py-1 font-semibold" onClick={() => markRead(ann.popup!.id)}>Dismiss</button></div>}
           {children}
         </main>
       </div>

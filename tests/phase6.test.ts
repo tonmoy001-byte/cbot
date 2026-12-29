@@ -4,7 +4,7 @@ import {
   WINDOW_MS, addBooking, addLead, applyOptOut, computeAnalytics, courierHealth,
   createBroadcast, createConsignment, enroll, isOptOut, onCustomerReply,
   onOrderPlaced, runDueBroadcasts, runDueFollowups, seedGrowth, segmentRecipients,
-  sendSms, updateShipment,
+  sendSms, testBroadcast, updateShipment,
 } from "../src/lib/growth";
 
 const t0 = 1_700_000_000_000;
@@ -68,7 +68,9 @@ test("broadcast segment: 23h window only, no cold outreach", () => {
   assert.deepEqual(buyers.recipients.map((c) => c.id), ["cu2"]);
   const r = createBroadcast(s, { title: "Offer", message: "Hi", segment: "recent-23h", scheduledAt: t0 }, t0);
   assert.equal(r.broadcast!.recipientIds.length, 2);
-  const sent = runDueBroadcasts(r.state, t0 + H);
+  assert.equal(runDueBroadcasts(r.state, t0 + H).state.broadcasts[0].status, "blocked"); // test-send gate
+  const tested = testBroadcast(r.state, r.broadcast!.id, "owner", t0).state;
+  const sent = runDueBroadcasts(tested, t0 + H);
   assert.equal(sent.state.broadcasts[0].status, "sent-demo");
   // scheduled after window closes -> blocked at creation
   const late = createBroadcast(s, { title: "Late", message: "Hi", segment: "recent-23h", scheduledAt: t0 + WINDOW_MS + H }, t0);
@@ -79,7 +81,7 @@ test("broadcast segment: 23h window only, no cold outreach", () => {
 test("broadcast re-checks window at send time", () => {
   const r = createBroadcast(seedGrowth(t0), { title: "Offer", message: "Hi", segment: "recent-23h", scheduledAt: t0 + 22 * H }, t0);
   assert.equal(r.broadcast!.recipientIds.length, 1); // only cu1 still in window at +22h
-  const sent = runDueBroadcasts(r.state, t0 + 30 * H);
+  const sent = runDueBroadcasts(testBroadcast(r.state, r.broadcast!.id, "owner", t0).state, t0 + 30 * H);
   assert.equal(sent.state.broadcasts[0].status, "blocked");
 });
 

@@ -17,9 +17,12 @@ function alloc(s: Ops2State, prefix: string) {
   return { state: { ...s, seq }, id: `${prefix}-${seq}` };
 }
 export const csvEscape = (v: unknown) => {
-  const t = String(v ?? "");
+  let t = String(v ?? "");
+  if (/^[=+\-@\t\r]/.test(t)) t = `'${t}`; // spreadsheet formula-injection guard
   return /[",\n\r]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t;
 };
+/** Phone-safe CSV cell: ="017..." keeps leading zero in Excel/Sheets. */
+export const phoneCsvCell = (phone: string) => `="${String(phone).replace(/"/g, "")}"`;
 export const toCsv = (rows: unknown[][]) => rows.map((r) => r.map(csvEscape).join(",")).join("\n") + "\n";
 const clean = (v?: string) => (v ?? "").trim();
 
@@ -144,7 +147,34 @@ export type Courier = "steadfast" | "pathao" | "manual";
 export type CourierOrder = {
   id: string; customer: string; phone: string; address: string; zone: string;
   codBdt: number; weightKg?: number; itemSummary?: string;
-  courier?: Courier; status: "pending" | "exported" | "handed-off"; exportBatchId?: string;
+  courier?: Courier; status: OrderStatus; exportBatchId?: string;
+  holdReason?: string; trackingCode?: string; statusHistory?: { status: OrderStatus; at: number; by?: string; note?: string }[];
+  items?: { name: string; qty: number; priceBdt: number }[]; deliveryBdt?: number; discountBdt?: number;
+};
+export type OrderStatus = "pending" | "approved" | "ready-to-ship" | "on-hold" | "exported" | "handed-off" | "in-transit" | "delivered" | "returned" | "cancelled";
+export const ORDER_STATUS_LABELS: Record<OrderStatus,string> = { pending:"Pending", approved:"Approved", "ready-to-ship":"Ready to ship", "on-hold":"On hold", exported:"Exported (locked)", "handed-off":"Handed off", "in-transit":"In transit", delivered:"Delivered", returned:"Returned", cancelled:"Cancelled" };
+const ORDER_TRANSITIONS: Record<OrderStatus, OrderStatus[]> = {
+  pending:["approved","on-hold","cancelled"], approved:["ready-to-ship","on-hold","cancelled"],
+  "ready-to-ship":["on-hold","exported","cancelled"], "on-hold":["pending","approved","ready-to-ship","cancelled"],
+  exported:["handed-off"], "handed-off":["in-transit"], "in-transit":["delivered","returned"],
+  delivered:[], returned:["pending"], cancelled:[] };
+export function setOrderStatus(s: Ops2State, id: string, status: OrderStatus, now = Date.now(), opts: { by?: string; note?: string } = {}):
+  { state: Ops2State; order?: CourierOrder } & Err {
+  const o = s.courierOrders.find((x)=>x.id===id);
+  if (!o) return fail(s,"not_found","Order not found.");
+  if (o.status === status) return { state:s, order:o };
+  if (!ORDER_TRANSITIONS[o.status].includes(status))
+    return fail(s,"bad_transition",`Order is ${ORDER_STATUS_LABELS[o.status]} — cannot move to ${ORDER_STATUS_LABELS[status]}. Exported orders are locked.`);
+  if (status === "on-hold" && !clean(opts.note)) return fail(s,"hold_reason_required","On-hold needs a reason.");
+  const next: CourierOrder = { ...o, status, holdReason: status==="on-hold" ? clean(opts.note) : undefined,
+    statusHistory:[...(o.statusHistory??[]),{status,at:now,by:opts.by,note:opts.note}] };
+  return { state:{...s,courierOrders:s.courierOrders.map((x)=>x.id===id?next:x),
+    courierSelection: status==="on-hold"||status==="cancelled" ? s.courierSelection.filter((x)=>x!==id) : s.courierSelection}, order:next };
+}
+export const bulkSetOrderStatus = (s: Ops2State, ids: string[], status: OrderStatus, now = Date.now(), opts: {by?:string;note?:string}={}) => {
+  let state=s; const done:string[]=[]; const skipped:{id:string;reason:string}[]=[];
+  for (const id of ids) { const r=setOrderStatus(state,id,status,now,opts); if (r.error) skipped.push({id,reason:r.error}); else {state=r.state;done.push(id);} }
+  return { state, done, skipped };
 };
 export type ExportBatch = {
   id: string; orderIds: string[]; couriers: Courier[]; createdAt: number; createdBy: string;
@@ -166,7 +196,9 @@ export function selectCourierOrders(s: Ops2State, ids: string[]):
   for (const id of ids) {
     const o = s.courierOrders.find((x) => x.id === id);
     if (!o) skipped.push({ id, reason: "not_found" });
-    else if (o.status !== "pending") skipped.push({ id, reason: "locked_exported" });
+    else if (["exported","handed-off","in-transit","delivered"].includes(o.status)) skipped.push({ id, reason: "locked_exported" });
+    else if (o.status === "on-hold") skipped.push({ id, reason: "on_hold" });
+    else if (o.status === "cancelled" || o.status === "returned") skipped.push({ id, reason: o.status });
     else if (!selected.includes(id)) selected.push(id);
   }
   return { state: { ...s, courierSelection: selected }, selected, skipped };
@@ -177,7 +209,8 @@ export function assignCourier(s: Ops2State, courier: Courier, ids = s.courierSel
   const skipped: { id: string; reason: string }[] = []; const assigned: string[] = [];
   const courierOrders = s.courierOrders.map((o) => {
     if (!ids.includes(o.id)) return o;
-    if (o.status !== "pending") { skipped.push({ id: o.id, reason: "locked_exported" }); return o; }
+    if (["exported","handed-off","in-transit","delivered","cancelled"].includes(o.status)) { skipped.push({ id: o.id, reason: "locked_exported" }); return o; }
+    if (o.status === "on-hold") { skipped.push({ id: o.id, reason: "on_hold" }); return o; }
     assigned.push(o.id); return { ...o, courier };
   });
   for (const id of ids) if (!s.courierOrders.some((o) => o.id === id)) skipped.push({ id, reason: "not_found" });
@@ -192,6 +225,7 @@ export function courierLabels(s: Ops2State, ids = s.courierSelection):
   for (const id of ids) {
     const o = s.courierOrders.find((x) => x.id === id);
     if (!o) { problems.push({ id, reason: "not_found" }); continue; }
+    if (!["approved","ready-to-ship"].includes(o.status)) { problems.push({ id, reason: `status_${o.status}_not_ready` }); continue; }
     if (!o.courier) { problems.push({ id, reason: "courier_not_assigned" }); continue; }
     if (!/^01[3-9]\d{8}$/.test(o.phone.replace(/[\s-]/g, ""))) { problems.push({ id, reason: "bad_phone" }); continue; }
     if (!clean(o.address) || !clean(o.zone)) { problems.push({ id, reason: "missing_address" }); continue; }
@@ -208,8 +242,8 @@ export function exportCourierHandoff(s: Ops2State, createdBy: string, now = Date
   const { labels, problems } = courierLabels(s);
   if (problems.length) return fail(s, "label_incomplete", "Fix label problems before export.", { problems });
   const a = alloc(s, "EXP");
-  const csv = toCsv([["order_id", "recipient", "phone", "address", "zone", "cod_bdt", "courier", "items"],
-    ...labels.map((l) => [l.orderId, l.recipient, l.phone, l.address, l.zone, l.codBdt, l.courier, l.itemSummary ?? ""])]);
+  const csv = [["order_id","recipient","phone","address","zone","cod_bdt","courier","items"].join(","),
+    ...labels.map((l) => [csvEscape(l.orderId), csvEscape(l.recipient), phoneCsvCell(l.phone), csvEscape(l.address), csvEscape(l.zone), l.codBdt, l.courier, csvEscape(l.itemSummary ?? "")].join(","))].join("\n") + "\n";
   const batch: ExportBatch = { id: a.id, orderIds: labels.map((l) => l.orderId),
     couriers: [...new Set(labels.map((l) => l.courier))], createdAt: now, createdBy, status: "locked", csv };
   return { state: { ...a.state, courierSelection: [], exportBatches: [batch, ...s.exportBatches],
@@ -228,45 +262,70 @@ export function markHandedOff(s: Ops2State, batchId: string, now = Date.now()):
 }
 
 // --------------------------------------------------- interest follow-ups ----
-export type InterestLevel = "hot" | "warm";
-export const FOLLOWUP_CAPS: Record<InterestLevel, number> = { hot: 2, warm: 1 };
+export type InterestLevel = "hot" | "warm" | "cold";
+export const FOLLOWUP_CAPS: Record<InterestLevel, number> = { hot: 2, warm: 1, cold: 1 };
 const FOLLOWUP_AFTER_MS: Record<InterestLevel, number[]> = {
   hot: [2 * HOUR_MS, 18 * HOUR_MS], // 2nd at ~20h, still inside 23h window
-  warm: [6 * HOUR_MS],
+  warm: [6 * HOUR_MS], cold: [20 * HOUR_MS],
 };
 export type Interest = {
   customerId: string; name: string; productId: string; productName: string;
   level: InterestLevel; lastCustomerAt: number; optedOut: boolean;
   sent: number; nextDueAt: number; lastSentAt?: number;
   status: "active" | "completed" | "stopped" | "expired-window"; stopReason?: string;
+  signals?: string[]; score?: number; finalOffer?: string; trend?: "rising" | "steady" | "cooling";
+  history?: { at: number; signal: string; score: number }[];
 };
 /** Remember what product a customer showed interest in. Re-interest updates
  *  the product/level and the 23h clock; already-sent count is never reset. */
 export function recordInterest(s: Ops2State, input: {
   customerId: string; name: string; productId: string; productName: string;
-  level: InterestLevel; optedOut?: boolean;
+  level?: InterestLevel; optedOut?: boolean; signals?: string[]; finalOffer?: string;
 }, now = Date.now()): { state: Ops2State; interest?: Interest } & Err {
   if (!clean(input.customerId) || !clean(input.productId) || !clean(input.productName))
     return fail(s, "invalid_input", "Customer and product needed.");
   const prev = s.interests.find((i) => i.customerId === input.customerId);
   const sent = prev?.status === "active" ? prev.sent : 0;
+  const tier = interestTier(input.signals ?? [], input.level);
+  const level = tier.level;
   const interest: Interest = {
     customerId: input.customerId, name: clean(input.name), productId: input.productId,
-    productName: clean(input.productName), level: input.level, lastCustomerAt: now,
+    productName: clean(input.productName), level, lastCustomerAt: now, signals: input.signals, score: tier.score, finalOffer: input.finalOffer ?? prev?.finalOffer, trend: prev?.score === undefined ? "steady" : tier.score > prev.score ? "rising" : tier.score < prev.score ? "cooling" : "steady", history: [...(prev?.history ?? []), { at: now, signal: (input.signals ?? []).join(",") || level, score: tier.score }],
     optedOut: input.optedOut ?? prev?.optedOut ?? false, sent,
-    nextDueAt: now + (FOLLOWUP_AFTER_MS[input.level][sent] ?? FOLLOWUP_AFTER_MS[input.level].at(-1)!),
+    nextDueAt: now + (FOLLOWUP_AFTER_MS[level][sent] ?? FOLLOWUP_AFTER_MS[level].at(-1)!),
     lastSentAt: prev?.lastSentAt,
-    status: sent >= FOLLOWUP_CAPS[input.level] ? "completed" : "active",
+    status: sent >= FOLLOWUP_CAPS[level] ? "completed" : "active",
   };
   return { state: { ...s, interests: prev
     ? s.interests.map((i) => i.customerId === input.customerId ? interest : i)
     : [interest, ...s.interests] }, interest };
 }
-const followupText = (i: Interest) =>
-  `Hi ${i.name}! You were looking at ${i.productName} earlier — want the latest price/stock or help ordering? (AI assistant, reply STOP to opt out)`;
+const followupText = (i: Interest) => {
+  const isFinal = i.sent + 1 >= FOLLOWUP_CAPS[i.level];
+  const base = `Hi ${i.name}! You were looking at ${i.productName} earlier — want the latest price/stock or help ordering?`;
+  const offer = isFinal && i.finalOffer ? ` Final offer: ${i.finalOffer}` : "";
+  return `${base}${offer} (AI assistant, reply STOP to opt out)`;
+};
+export const INTEREST_SIGNAL_POINTS: Record<string, number> = { "asked-price":30, "asked-delivery":25, "asked-stock":20, "sent-photo":20, "repeated-visit":15, "clicked-product":10, "browsed":5, "no-reply":0 };
+export function interestTier(signals: string[], explicit?: InterestLevel) {
+  const score = signals.reduce((a,x)=>a+(INTEREST_SIGNAL_POINTS[x] ?? 0),0);
+  const level: InterestLevel = explicit ?? (score >= 40 ? "hot" : score >= 15 ? "warm" : "cold");
+  return { level, score, trigger: signals.length ? signals.join(",") : "manual" };
+}
+export function interestTrend(s: Ops2State, now = Date.now()) {
+  const active = s.interests.filter((i)=>i.status==="active");
+  const byLevel = { hot:0, warm:0, cold:0 }; for (const i of active) byLevel[i.level]++;
+  const recent = s.interests.flatMap((i)=>i.history??[]).filter((h)=>now-h.at<=7*DAY_MS);
+  const prev = s.interests.flatMap((i)=>i.history??[]).filter((h)=>now-h.at>7*DAY_MS && now-h.at<=14*DAY_MS);
+  return { active: active.length, byLevel, rising: active.filter((i)=>i.trend==="rising").length,
+    cooling: active.filter((i)=>i.trend==="cooling").length,
+    signals7d: recent.length, signalsPrev7d: prev.length,
+    direction: recent.length > prev.length ? "up" : recent.length < prev.length ? "down" : "flat" };
+}
 /** Due follow-ups: cap not reached, not opted out, due time passed, and the
  *  customer's last message is still inside the 23h window. */
 export function dueFollowups(s: Ops2State, now = Date.now()) {
+  if (s.followupsEnabled === false) return [];
   return s.interests
     .filter((i) => i.status === "active" && !i.optedOut && i.sent < FOLLOWUP_CAPS[i.level]
       && i.nextDueAt <= now && now - i.lastCustomerAt <= WINDOW_23H_MS)
@@ -276,6 +335,7 @@ export function dueFollowups(s: Ops2State, now = Date.now()) {
 }
 export function markFollowupSent(s: Ops2State, customerId: string, now = Date.now()):
   { state: Ops2State; interest?: Interest; text?: string } & Err {
+  if (s.followupsEnabled === false) return fail(s, "followups_off", "Follow-ups switch is OFF — nothing sent.");
   const i = s.interests.find((x) => x.customerId === customerId);
   if (!i) return fail(s, "not_found", "No interest record for customer.");
   if (i.optedOut) return fail(s, "opted_out", "Customer opted out — follow-up blocked.");
@@ -317,14 +377,26 @@ export type BroadcastDraft = {
   status: "draft" | "test-sent" | "sent"; version: number;
   testVersion?: number; testSentAt?: number; testRecipient?: string;
   sentAt?: number; recipientCount?: number; createdAt: number;
+  audience?: BroadcastAudience; cards?: BroadcastCard[]; offer?: string; offerExpiresAt?: number;
 };
-export function createBroadcast(s: Ops2State, input: { title: string; message: string; segment: string },
+export type BroadcastAudience = { segment: string; tags?: string[]; minOrders?: number; pageId?: string; inWindowOnly: true };
+export type BroadcastCard = { title: string; subtitle?: string; imageUrl?: string; buttons: { label: string; payload: string }[] };
+export function createBroadcast(s: Ops2State, input: { title: string; message: string; segment: string;
+  audience?: Omit<BroadcastAudience,"inWindowOnly">; cards?: BroadcastCard[]; offer?: string; offerExpiresAt?: number },
   now = Date.now()): { state: Ops2State; broadcast?: BroadcastDraft } & Err {
+  if (s.broadcastsEnabled === false) return fail(s, "broadcasts_off", "Broadcast switch is OFF — draft not created.");
   if (!clean(input.title) || !clean(input.message) || !clean(input.segment))
     return fail(s, "invalid_input", "Title, message and segment needed.");
+  for (const c of input.cards ?? []) {
+    if (!clean(c.title) || !c.buttons?.length || c.buttons.length > 3 || c.buttons.some((b)=>!clean(b.label)||!clean(b.payload)))
+      return fail(s, "invalid_card", "Each card needs a title and 1–3 buttons with label+payload.");
+    if (c.imageUrl && !/^https:\/\//.test(c.imageUrl)) return fail(s, "invalid_card", "Card image must be an https URL.");
+  }
   const a = alloc(s, "BC");
   const broadcast: BroadcastDraft = { id: a.id, title: clean(input.title), message: clean(input.message),
-    segment: clean(input.segment), status: "draft", version: 1, createdAt: now };
+    segment: clean(input.segment), status: "draft", version: 1, createdAt: now,
+    audience: { segment: clean(input.segment), tags: input.audience?.tags, minOrders: input.audience?.minOrders, pageId: input.audience?.pageId, inWindowOnly: true },
+    cards: input.cards, offer: input.offer ? clean(input.offer) : undefined, offerExpiresAt: input.offerExpiresAt };
   return { state: { ...a.state, broadcasts: [broadcast, ...s.broadcasts] }, broadcast };
 }
 /** Editing after a test-send invalidates the test (version bump). */
@@ -350,6 +422,7 @@ export function recordBroadcastTestSend(s: Ops2State, id: string, testRecipient:
 /** The gate: a broadcast may only go out after a test-send of the CURRENT
  *  message version. Pure check — the actual send stays with the channel. */
 export function broadcastGate(s: Ops2State, id: string): { ok: boolean; reason?: string } {
+  if (s.broadcastsEnabled === false) return { ok: false, reason: "broadcasts_off" };
   const b = s.broadcasts.find((x) => x.id === id);
   if (!b) return { ok: false, reason: "not_found" };
   if (b.status === "sent") return { ok: false, reason: "already_sent" };
@@ -377,25 +450,37 @@ export type Lead = {
   id: string; name: string; phone: string; interest: string; source: string;
   stage: LeadStage; valueBdt?: number; lossReason?: LossReason; lossNote?: string;
   nextActionAt?: number; createdAt: number; updatedAt: number;
+  starred?: boolean; pageId?: string; memberId?: string; channel?: string;
+  lastTouchedAt?: number; snoozedUntil?: number;
+  timeline?: { at: number; kind: string; text: string; by?: string }[];
 };
+export const LEAD_STAGE_LABELS: Record<LeadStage,string> = { new:"New", contacted:"Follow-up", qualified:"Qualified", proposal:"Proposal", won:"Won", lost:"Lost" };
+export type LeadPageSwitch = { pageId: string; enabled: boolean };
 const OPEN_STAGES: LeadStage[] = ["new", "contacted", "qualified", "proposal"];
 export function createLead(s: Ops2State, input: { name: string; phone: string; interest: string;
-  source?: string; valueBdt?: number; nextActionAt?: number }, now = Date.now()):
-  { state: Ops2State; lead?: Lead; deduped?: boolean } & Err {
+  source?: string; valueBdt?: number; nextActionAt?: number; pageId?: string; memberId?: string; channel?: string; force?: boolean }, now = Date.now()):
+  { state: Ops2State; lead?: Lead; deduped?: boolean; duplicateWarning?: string } & Err {
+  // Per-page lead capture switch: default OFF for every page.
+  if (input.pageId && !(s.leadPages ?? []).some((x)=>x.pageId===input.pageId && x.enabled))
+    return fail(s, "lead_page_off", `Lead capture for page ${input.pageId} is OFF (default) — enable it first.`);
   if (!clean(input.name) || !clean(input.interest)) return fail(s, "invalid_input", "Name and interest needed.");
   const phone = input.phone.replace(/[\s-]/g, "");
   if (!/^01[3-9]\d{8}$/.test(phone)) return fail(s, "bad_phone", "Valid BD mobile needed (01XXXXXXXXX).");
   const dupe = s.leads.find((l) => l.phone === phone && OPEN_STAGES.includes(l.stage));
-  if (dupe) return { state: s, lead: dupe, deduped: true };
+  if (dupe && !input.force) return { state: s, lead: dupe, deduped: true,
+    duplicateWarning: `Duplicate warning: open lead ${dupe.id} (${dupe.name}, ${LEAD_STAGE_LABELS[dupe.stage]}) already has this phone. Pass force to create anyway.` };
   const a = alloc(s, "LD");
   const lead: Lead = { id: a.id, name: clean(input.name), phone, interest: clean(input.interest),
     source: input.source ?? "manual", stage: "new", valueBdt: input.valueBdt,
-    nextActionAt: input.nextActionAt, createdAt: now, updatedAt: now };
+    nextActionAt: input.nextActionAt, createdAt: now, updatedAt: now, starred: false,
+    pageId: input.pageId, memberId: input.memberId, channel: input.channel ?? input.source ?? "manual",
+    timeline: [{ at: now, kind: "created", text: `Lead created via ${input.channel ?? input.source ?? "manual"}${input.pageId ? ` (page ${input.pageId})` : ""}`, by: input.memberId }] };
   return { state: { ...a.state, leads: [lead, ...s.leads] }, lead };
 }
-export function moveLead(s: Ops2State, id: string, stage: LeadStage, now = Date.now(),
+export function moveLead(s: Ops2State, id: string, stageIn: LeadStage | "follow-up", now = Date.now(),
   opts: { lossReason?: LossReason; lossNote?: string; nextActionAt?: number } = {}):
   { state: Ops2State; lead?: Lead } & Err {
+  const stage = (stageIn === "follow-up" ? "contacted" : stageIn) as LeadStage; // renamed stage alias
   const lead = s.leads.find((l) => l.id === id);
   if (!lead) return fail(s, "not_found", "Lead not found.");
   if (!LEAD_STAGES.includes(stage)) return fail(s, "invalid_stage", `Stage must be one of ${LEAD_STAGES.join("/")}.`);
@@ -407,7 +492,8 @@ export function moveLead(s: Ops2State, id: string, stage: LeadStage, now = Date.
     if (opts.lossReason === "other" && !clean(opts.lossNote))
       return fail(s, "loss_reason_required", "Loss reason 'other' needs a note.");
   }
-  const next: Lead = { ...lead, stage, updatedAt: now,
+  const next: Lead = { ...lead, stage, updatedAt: now, lastTouchedAt: now,
+    timeline: [...(lead.timeline ?? []), { at: now, kind: "stage", text: `${LEAD_STAGE_LABELS[lead.stage]} → ${LEAD_STAGE_LABELS[stage]}${stage==="lost" ? ` (${opts.lossReason})` : ""}` }],
     lossReason: stage === "lost" ? opts.lossReason : undefined,
     lossNote: stage === "lost" ? opts.lossNote : undefined,
     nextActionAt: OPEN_STAGES.includes(stage) ? (opts.nextActionAt ?? lead.nextActionAt) : undefined };
@@ -427,7 +513,7 @@ export function dailyLeadQueue(s: Ops2State, now = Date.now()) {
   const eod = now - (now % DAY_MS) + DAY_MS - 1;
   const weight: Record<string, number> = { proposal: 0, qualified: 1, contacted: 2, new: 3 };
   return s.leads
-    .filter((l) => OPEN_STAGES.includes(l.stage) && (l.nextActionAt === undefined || l.nextActionAt <= eod))
+    .filter((l) => OPEN_STAGES.includes(l.stage) && !(l.snoozedUntil && l.snoozedUntil > now) && (l.nextActionAt === undefined || l.nextActionAt <= eod))
     .map((l) => ({ ...l, overdue: l.nextActionAt !== undefined && l.nextActionAt < now,
       needsAction: l.nextActionAt === undefined }))
     .sort((a, b) => Number(b.overdue) - Number(a.overdue)
@@ -436,7 +522,7 @@ export function dailyLeadQueue(s: Ops2State, now = Date.now()) {
 export function leadsCsv(s: Ops2State, stage?: LeadStage): string {
   const rows = s.leads.filter((l) => !stage || l.stage === stage)
     .sort((a, b) => a.createdAt - b.createdAt)
-    .map((l) => [l.id, l.name, l.phone, l.interest, l.stage, l.source, l.valueBdt ?? "",
+    .map((l) => [l.id, l.name, phoneCsvCell(l.phone), l.interest, l.stage, l.source, l.valueBdt ?? "",
       l.lossReason ?? "", l.lossNote ?? "", new Date(l.createdAt).toISOString(),
       l.nextActionAt ? new Date(l.nextActionAt).toISOString() : ""]);
   return toCsv([["id", "name", "phone", "interest", "stage", "source", "value_bdt",
@@ -452,15 +538,17 @@ export function lossReasonSummary(s: Ops2State): Record<LossReason, number> {
 export type Booking = {
   id: string; customer: string; phone: string; service: string; resourceId: string;
   startAt: number; durationMin: number; advanceBdt: number; advancePaidBdt: number;
-  advanceVerifiedAt?: number; status: "proposed" | "confirmed" | "declined" | "cancelled";
+  advanceVerifiedAt?: number; status: "proposed" | "confirmed" | "declined" | "cancelled" | "no-show" | "completed";
   declineReason?: string; reminderDueAt?: number; reminderSentAt?: number; createdAt: number;
+  priceBdt?: number; serial?: number; note?: string; code?: string; advanceTxnId?: string;
+  history?: { at: number; kind: string; text: string }[];
 };
 const overlaps = (a: Booking, startAt: number, durationMin: number) =>
   startAt < a.startAt + a.durationMin * 60_000 && a.startAt < startAt + durationMin * 60_000;
 export function proposeBooking(s: Ops2State, input: {
   customer: string; phone: string; service: string; resourceId?: string;
-  startAt: number; durationMin?: number; advanceBdt?: number;
-}, now = Date.now()): { state: Ops2State; booking?: Booking } & Err {
+  startAt: number; durationMin?: number; advanceBdt?: number; priceBdt?: number; note?: string;
+}, now = Date.now()): { state: Ops2State; booking?: Booking; warnings?: string[] } & Err {
   if (!clean(input.customer) || !clean(input.service)) return fail(s, "invalid_input", "Customer and service needed.");
   if (!/^01[3-9]\d{8}$/.test(input.phone.replace(/[\s-]/g, ""))) return fail(s, "bad_phone", "Valid BD mobile needed.");
   if (!(input.startAt > now)) return fail(s, "start_in_past", "Booking start must be in the future.");
@@ -471,20 +559,28 @@ export function proposeBooking(s: Ops2State, input: {
     && overlaps(b, input.startAt, durationMin));
   if (clash) return fail(s, "slot_taken", `Confirmed booking ${clash.id} overlaps this slot.`);
   const a = alloc(s, "BK");
+  const dayKey = dhakaDayKeyOf(input.startAt);
+  const serial = s.bookings.filter((b)=>dhakaDayKeyOf(b.startAt)===dayKey).length + 1;
   const booking: Booking = { id: a.id, customer: clean(input.customer), phone: input.phone,
     service: clean(input.service), resourceId, startAt: input.startAt, durationMin,
     advanceBdt: Math.max(0, input.advanceBdt ?? 0), advancePaidBdt: 0,
-    status: "proposed", createdAt: now };
-  return { state: { ...a.state, bookings: [booking, ...s.bookings] }, booking };
+    status: "proposed", createdAt: now, priceBdt: Math.max(0, input.priceBdt ?? 0),
+    serial, note: input.note ? clean(input.note) : undefined,
+    code: `BK-${dayKey.replace(/-/g,"")}-${String(serial).padStart(3,"0")}`,
+    history: [{ at: now, kind: "proposed", text: "Booking proposed — human confirms, never auto-confirmed." }] };
+  return { state: { ...a.state, bookings: [booking, ...s.bookings] }, booking, warnings: bookingWarnings(input, now) };
 }
-export function verifyAdvance(s: Ops2State, id: string, paidBdt: number, now = Date.now()):
+export function verifyAdvance(s: Ops2State, id: string, paidBdt: number, now = Date.now(), txnId?: string):
   { state: Ops2State; booking?: Booking } & Err {
   const b = s.bookings.find((x) => x.id === id);
   if (!b) return fail(s, "not_found", "Booking not found.");
   if (b.status !== "proposed") return fail(s, "not_proposed", `Booking is ${b.status}.`);
   if (b.advanceBdt > 0 && paidBdt < b.advanceBdt)
     return fail(s, "advance_short", `Advance ৳${b.advanceBdt} required, ৳${paidBdt} received.`);
-  const next: Booking = { ...b, advancePaidBdt: paidBdt, advanceVerifiedAt: now };
+  if (b.advanceBdt > 0 && !clean(txnId) && !b.advanceTxnId && paidBdt > 0 && txnId !== undefined)
+    return fail(s, "txn_id_required", "Advance transaction ID required to verify.");
+  const next: Booking = { ...b, advancePaidBdt: paidBdt, advanceVerifiedAt: now, advanceTxnId: clean(txnId) || b.advanceTxnId,
+    history: [...(b.history ?? []), { at: now, kind: "advance", text: `Advance ৳${paidBdt} verified${txnId ? ` (txn ${txnId})` : ""}` }] };
   return { state: { ...s, bookings: s.bookings.map((x) => x.id === id ? next : x) }, booking: next };
 }
 export function confirmBooking(s: Ops2State, id: string, now = Date.now()):
@@ -968,11 +1064,13 @@ export type Ops2State = {
   interests: Interest[]; broadcasts: BroadcastDraft[]; leads: Lead[]; bookings: Booking[];
   knowledge: KnowledgeDoc[]; announcements: Announcement[]; feedback: Feedback[];
   copilotProposals: CopilotProposal[];
+  followupsEnabled?: boolean; broadcastsEnabled?: boolean; leadPages?: LeadPageSwitch[];
 };
 export function seedOps2(now = Date.now()): Ops2State {
   let s: Ops2State = { seq: 100, team: [], notifications: [], courierOrders: [], courierSelection: [],
     exportBatches: [], interests: [], broadcasts: [], leads: [], bookings: [], knowledge: [],
-    announcements: [], feedback: [], copilotProposals: [] };
+    announcements: [], feedback: [], copilotProposals: [],
+    followupsEnabled: true, broadcastsEnabled: true, leadPages: [] };
   for (const [name, preset] of [["Owner (demo)", "owner"], ["Manager (demo)", "manager"],
     ["Agent (demo)", "agent"], ["Marketer (demo)", "marketer"], ["Viewer (demo)", "viewer"]] as [string, TeamPreset][])
     s = addTeamMember(s, { name, preset }).state;
@@ -986,6 +1084,9 @@ export function seedOps2(now = Date.now()): Ops2State {
     address: "House 1, Road 2, Dhanmondi", zone: "Dhaka", codBdt: 1510, itemSummary: "Wireless earbuds x1" }).state;
   s = addCourierOrder(s, { id: "ORD-DEMO-2", customer: "Karim (demo)", phone: "01700000003",
     address: "Village road, Cumilla", zone: "Outside Dhaka", codBdt: 2960, itemSummary: "Smart watch x1" }).state;
+  s = setOrderStatus(s, "ORD-DEMO-1", "approved", now).state;
+  s = setOrderStatus(s, "ORD-DEMO-1", "ready-to-ship", now).state;
+  s = setOrderStatus(s, "ORD-DEMO-2", "approved", now).state;
   s = recordInterest(s, { customerId: "cu1", name: "Rahim (demo)", productId: "p1",
     productName: "Wireless earbuds", level: "hot" }, now - 3 * HOUR_MS).state;
   s = recordInterest(s, { customerId: "cu3", name: "Karim (demo)", productId: "p2",
@@ -1006,3 +1107,198 @@ export function seedOps2(now = Date.now()): Ops2State {
   s = submitFeedback(s, { from: "Fatema (demo)", rating: 5, text: "Fast delivery, product as described." }, now - HOUR_MS).state;
   return s;
 }
+
+/* ---- Scope B additions: switches, courier orchestration, leads, bookings ---- */
+export function dhakaDayKeyOf(at: number): string {
+  const parts = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Dhaka", year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(new Date(at));
+  const get = (t: string) => parts.find((x) => x.type === t)?.value ?? "";
+  return `${get("year")}-${get("month")}-${get("day")}`;
+}
+export const setFollowupsSwitch = (s: Ops2State, enabled: boolean): Ops2State => ({ ...s, followupsEnabled: enabled });
+export const setBroadcastsSwitch = (s: Ops2State, enabled: boolean): Ops2State => ({ ...s, broadcastsEnabled: enabled });
+export function setLeadPageSwitch(s: Ops2State, pageId: string, enabled: boolean): Ops2State {
+  const rest = (s.leadPages ?? []).filter((x) => x.pageId !== pageId);
+  return { ...s, leadPages: [...rest, { pageId, enabled }] };
+}
+export const leadPageEnabled = (s: Ops2State, pageId: string) =>
+  (s.leadPages ?? []).some((x) => x.pageId === pageId && x.enabled); // default OFF
+
+/** Bulk courier orchestration: assign + label-check + (gated) provider
+ *  handoff plan. Without courier credentials nothing is sent/created and
+ *  orders stay ready-to-ship; manual export remains the handoff path. */
+export function bulkCourierOrchestration(s: Ops2State, ids: string[], courier: Courier,
+  env: Record<string, string | undefined> = {}, now = Date.now()) {
+  const configured = courier === "manual" ? true
+    : courier === "steadfast" ? Boolean(env.STEADFAST_API_KEY && env.STEADFAST_SECRET_KEY)
+    : Boolean(env.PATHAO_CLIENT_ID && env.PATHAO_CLIENT_SECRET && env.PATHAO_ACCESS_TOKEN);
+  let state = selectCourierOrders(s, ids).state;
+  const assigned = assignCourier(state, courier, ids); state = assigned.state;
+  const { labels, problems } = courierLabels(state, ids);
+  return { state, courier, configured, gated: !configured,
+    status: configured ? "ready_for_provider_call" : "not_configured",
+    detail: configured ? "Credentials present — provider call still made by the server adapter, not here; no consignment claimed."
+      : `${courier} not connected — bulk handoff gated, no consignment created, orders unchanged. Use manual export handoff.`,
+    readyIds: labels.map((l) => l.orderId), problems, skipped: assigned.skipped, at: now };
+}
+/** Pathao auth flow stub (gated): describes steps, never fetches, never
+ *  returns a token. Real OAuth needs owner client credentials + store id. */
+export function pathaoAuthFlow(env: Record<string, string | undefined> = {}) {
+  const missing = ["PATHAO_CLIENT_ID","PATHAO_CLIENT_SECRET","PATHAO_USERNAME","PATHAO_PASSWORD","PATHAO_STORE_ID"].filter((k) => !env[k]);
+  return { provider: "pathao", status: "not_configured_stub", missing,
+    steps: ["Owner creates Pathao merchant + API client", "POST /aladdin/api/v1/issue-token (client_id/secret/username/password)", "Store access+refresh token server-side only", "Create order with Bearer token + store_id", "Verify tracking code before marking handed-off"],
+    detail: missing.length ? `Missing env: ${missing.join(", ")}. No auth attempted.` : "Credentials present but auth flow is a gated stub — no token requested, nothing faked." };
+}
+export function markInTransit(s: Ops2State, batchId: string, now = Date.now()): { state: Ops2State; moved?: string[]; skipped?: {id:string;reason:string}[] } & Err {
+  const batch = s.exportBatches.find((b) => b.id === batchId);
+  if (!batch) return fail(s, "not_found", "Export batch not found.");
+  let state = s; const moved: string[] = []; const skipped: {id:string;reason:string}[] = [];
+  for (const id of batch.orderIds) {
+    const r = setOrderStatus(state, id, "in-transit", now);
+    if (r.error) skipped.push({ id, reason: r.error }); else { state = r.state; moved.push(id); }
+  }
+  return { state, moved, skipped };
+}
+/** Invoice print data (A4) for an order; totals from items when present. */
+export function invoicePrintData(o: CourierOrder) {
+  const items = o.items?.length ? o.items : [{ name: o.itemSummary ?? "Order items", qty: 1, priceBdt: o.codBdt }];
+  const subtotal = items.reduce((a, i) => a + i.qty * i.priceBdt, 0);
+  const deliveryBdt = o.deliveryBdt ?? 0, discountBdt = o.discountBdt ?? 0;
+  return { page: { size: "A4", widthMm: 210, heightMm: 297 }, invoiceNo: `INV-${o.id}`, orderId: o.id,
+    status: o.status, statusLabel: ORDER_STATUS_LABELS[o.status], recipient: o.customer,
+    phone: o.phone, address: o.address, zone: o.zone, courier: o.courier ?? null,
+    trackingCode: o.trackingCode ?? null, items, subtotalBdt: subtotal, deliveryBdt, discountBdt,
+    totalBdt: o.items?.length ? subtotal + deliveryBdt - discountBdt : o.codBdt, codBdt: o.codBdt,
+    note: o.trackingCode ? "" : "No courier tracking code yet — none invented." };
+}
+export const labelPrintData = (s: Ops2State, ids = s.courierSelection) => courierLabels(s, ids);
+
+/** Active broadcast offer text for the agent's context (so replies honour
+ *  the offer), only for test-passed/sent, unexpired offers. */
+export function broadcastOfferAgentContext(s: Ops2State, now = Date.now()): string | null {
+  if (s.broadcastsEnabled === false) return null;
+  const b = s.broadcasts.find((x) => x.offer && (x.status === "sent" || x.status === "test-sent")
+    && (!x.offerExpiresAt || now < x.offerExpiresAt));
+  return b ? `Active broadcast offer (${b.title}): ${b.offer}. Mention only if relevant; do not invent extra discount.` : null;
+}
+export function resolveBroadcastAudience<T extends { id: string; tags?: string[]; totalOrders?: number; optedOut?: boolean; lastCustomerAt: number }>(
+  customers: T[], audience: BroadcastAudience, now = Date.now()): { recipients: T[]; excluded: number } {
+  const pool = customers.filter((c) =>
+    (!audience.tags?.length || audience.tags.some((t) => (c.tags ?? []).includes(t)))
+    && (audience.minOrders === undefined || (c.totalOrders ?? 0) >= audience.minOrders));
+  const recipients = pool.filter((c) => !c.optedOut && now - c.lastCustomerAt <= WINDOW_23H_MS);
+  return { recipients, excluded: pool.length - recipients.length };
+}
+
+/* leads suite */
+export const toggleLeadStar = (s: Ops2State, id: string): Ops2State =>
+  ({ ...s, leads: s.leads.map((l) => l.id === id ? { ...l, starred: !l.starred } : l) });
+export function snoozeLead(s: Ops2State, id: string, until: number, now = Date.now()) {
+  const lead = s.leads.find((l) => l.id === id);
+  if (!lead) return fail(s, "not_found", "Lead not found.");
+  if (!(until > now)) return fail(s, "invalid_input", "Snooze time must be in the future.");
+  const next: Lead = { ...lead, snoozedUntil: until, nextActionAt: until, updatedAt: now,
+    timeline: [...(lead.timeline ?? []), { at: now, kind: "snooze", text: `Snoozed until ${new Date(until).toISOString()}` }] };
+  return { state: { ...s, leads: s.leads.map((l) => l.id === id ? next : l) }, lead: next };
+}
+export function addLeadTimeline(s: Ops2State, id: string, text: string, by?: string, now = Date.now()) {
+  const lead = s.leads.find((l) => l.id === id);
+  if (!lead) return fail(s, "not_found", "Lead not found.");
+  if (!clean(text)) return fail(s, "invalid_input", "Note text needed.");
+  const next: Lead = { ...lead, lastTouchedAt: now, updatedAt: now,
+    timeline: [...(lead.timeline ?? []), { at: now, kind: "note", text: clean(text), by }] };
+  return { state: { ...s, leads: s.leads.map((l) => l.id === id ? next : l) }, lead: next };
+}
+export const leadDetail = (s: Ops2State, id: string) => {
+  const lead = s.leads.find((l) => l.id === id);
+  return lead ? { ...lead, stageLabel: LEAD_STAGE_LABELS[lead.stage], timeline: [...(lead.timeline ?? [])].sort((a,b)=>a.at-b.at) } : null;
+};
+export function searchLeads(s: Ops2State, q: string, filters: { stage?: LeadStage | "follow-up"; starred?: boolean; pageId?: string; memberId?: string; channel?: string; untouchedOnly?: boolean } = {}, now = Date.now()) {
+  const needle = q.trim().toLowerCase();
+  const stage = filters.stage === "follow-up" ? "contacted" : filters.stage;
+  return s.leads.filter((l) =>
+    (!needle || `${l.name} ${l.phone} ${l.interest} ${l.id}`.toLowerCase().includes(needle))
+    && (!stage || l.stage === stage) && (!filters.starred || l.starred)
+    && (!filters.pageId || l.pageId === filters.pageId) && (!filters.memberId || l.memberId === filters.memberId)
+    && (!filters.channel || l.channel === filters.channel)
+    && (!filters.untouchedOnly || isUntouchedLead(l, now)));
+}
+export const isUntouchedLead = (l: Lead, now = Date.now()) =>
+  OPEN_STAGES.includes(l.stage) && !l.lastTouchedAt && now - l.createdAt >= 24 * HOUR_MS;
+export function leadStats(s: Ops2State, now = Date.now()) {
+  const byStage = Object.fromEntries(LEAD_STAGES.map((st) => [st, s.leads.filter((l) => l.stage === st).length])) as Record<LeadStage, number>;
+  const won = byStage.won, lost = byStage.lost;
+  return { total: s.leads.length, byStage, stageLabels: LEAD_STAGE_LABELS,
+    starred: s.leads.filter((l) => l.starred).length,
+    untouched: s.leads.filter((l) => isUntouchedLead(l, now)).length,
+    snoozed: s.leads.filter((l) => l.snoozedUntil && l.snoozedUntil > now).length,
+    results: { won, lost, winRatePct: won + lost ? Math.round((won / (won + lost)) * 1000) / 10 : 0,
+      wonValueBdt: s.leads.filter((l) => l.stage === "won").reduce((a,l)=>a+(l.valueBdt??0),0) },
+    byChannel: Object.fromEntries([...new Set(s.leads.map((l)=>l.channel ?? l.source))].map((c)=>[c, s.leads.filter((l)=>(l.channel ?? l.source)===c).length])),
+    byMember: Object.fromEntries([...new Set(s.leads.map((l)=>l.memberId ?? "unassigned"))].map((m)=>[m, s.leads.filter((l)=>(l.memberId ?? "unassigned")===m).length])) };
+}
+/** Dhaka-calendar-day buckets for the last N days (oldest first). */
+export function leadDailyBucketsDhaka(s: Ops2State, days = 7, now = Date.now()) {
+  const buckets: { day: string; created: number; won: number; lost: number }[] = [];
+  for (let i = days - 1; i >= 0; i--) {
+    const day = dhakaDayKeyOf(now - i * DAY_MS);
+    const inDay = s.leads.filter((l) => dhakaDayKeyOf(l.createdAt) === day);
+    buckets.push({ day, created: inDay.length, won: inDay.filter((l)=>l.stage==="won").length, lost: inDay.filter((l)=>l.stage==="lost").length });
+  }
+  return buckets;
+}
+export function exportLeads(s: Ops2State, opts: { member?: TeamMember; stage?: LeadStage; starredOnly?: boolean; maskPhone?: boolean; format?: "csv" } = {}) {
+  if (opts.member && !can(opts.member, "leads", "act"))
+    return { error: "forbidden", detail: "Lead export needs leads 'act' permission (viewer/marketer-view cannot export phones)." };
+  let leads = s.leads.filter((l) => (!opts.stage || l.stage === opts.stage) && (!opts.starredOnly || l.starred));
+  leads = [...leads].sort((a,b)=>a.createdAt-b.createdAt);
+  const rows = leads.map((l) => [l.id, l.name, opts.maskPhone ? `${l.phone.slice(0,5)}***${l.phone.slice(-3)}` : phoneCsvCell(l.phone),
+    l.interest, LEAD_STAGE_LABELS[l.stage], l.channel ?? l.source, l.pageId ?? "", l.memberId ?? "", l.starred ? "starred" : "", l.valueBdt ?? ""]);
+  const csv = [["id","name","phone","interest","stage","channel","page_id","member_id","star","value_bdt"].join(","),
+    ...rows.map((r) => r.map((c,i) => i === 2 && !opts.maskPhone ? c : csvEscape(c)).join(","))].join("\n") + "\n";
+  return { csv, count: leads.length, masked: Boolean(opts.maskPhone) };
+}
+
+/* bookings suite */
+export function bookingWarnings(input: { startAt: number; advanceBdt?: number; priceBdt?: number }, now = Date.now()): string[] {
+  const w: string[] = [];
+  if (input.startAt <= now) w.push("Start time is in the past.");
+  if (input.startAt - now > 24 * HOUR_MS) w.push("Booking is more than 24h away — reminder will be due 24h before start; confirm again closer to the day.");
+  if ((input.priceBdt ?? 0) > 0 && !(input.advanceBdt ?? 0)) w.push("Priced booking with no advance — no-show risk.");
+  return w;
+}
+export function rescheduleBooking(s: Ops2State, id: string, newStartAt: number, now = Date.now()): { state: Ops2State; booking?: Booking; warnings?: string[] } & Err {
+  const b = s.bookings.find((x) => x.id === id);
+  if (!b) return fail(s, "not_found", "Booking not found.");
+  if (b.status !== "proposed" && b.status !== "confirmed") return fail(s, "not_active", `Booking is ${b.status}.`);
+  if (!(newStartAt > now)) return fail(s, "start_in_past", "New start must be in the future.");
+  const clash = s.bookings.find((x) => x.id !== id && x.resourceId === b.resourceId && x.status === "confirmed" && overlaps(x, newStartAt, b.durationMin));
+  if (clash) return fail(s, "slot_taken", `Confirmed booking ${clash.id} overlaps the new slot.`);
+  const next: Booking = { ...b, startAt: newStartAt, reminderSentAt: undefined,
+    reminderDueAt: b.status === "confirmed" ? Math.max(now, newStartAt - DAY_MS) : b.reminderDueAt,
+    history: [...(b.history ?? []), { at: now, kind: "reschedule", text: `Rescheduled to ${new Date(newStartAt).toISOString()}` }] };
+  return { state: { ...s, bookings: s.bookings.map((x) => x.id === id ? next : x) }, booking: next, warnings: bookingWarnings({ startAt: newStartAt, advanceBdt: b.advanceBdt, priceBdt: b.priceBdt }, now) };
+}
+export function markNoShow(s: Ops2State, id: string, now = Date.now()): { state: Ops2State; booking?: Booking } & Err {
+  const b = s.bookings.find((x) => x.id === id);
+  if (!b) return fail(s, "not_found", "Booking not found.");
+  if (b.status !== "confirmed") return fail(s, "not_confirmed", "Only confirmed bookings can be no-show.");
+  if (now < b.startAt) return fail(s, "not_started", "Booking has not started yet — cannot mark no-show.");
+  const next: Booking = { ...b, status: "no-show", history: [...(b.history ?? []), { at: now, kind: "no-show", text: "Customer did not show." }] };
+  return { state: { ...s, bookings: s.bookings.map((x) => x.id === id ? next : x) }, booking: next };
+}
+export const searchBookings = (s: Ops2State, q: string, status?: Booking["status"]) => {
+  const needle = q.trim().toLowerCase();
+  return s.bookings.filter((b) => (!status || b.status === status)
+    && (!needle || `${b.customer} ${b.phone} ${b.service} ${b.code ?? ""} ${b.id}`.toLowerCase().includes(needle)));
+};
+export function bookingsCsv(s: Ops2State, status?: Booking["status"]): string {
+  const rows = searchBookings(s, "", status).sort((a,b)=>a.startAt-b.startAt)
+    .map((b) => [b.code ?? b.id, b.serial ?? "", b.customer, phoneCsvCell(b.phone), b.service, new Date(b.startAt).toISOString(), b.status, b.priceBdt ?? "", b.advanceBdt, b.advanceTxnId ?? "", b.note ?? ""]);
+  return [["code","serial","customer","phone","service","start_at","status","price_bdt","advance_bdt","advance_txn_id","note"].join(","),
+    ...rows.map((r) => r.map((c,i) => i === 3 ? c : csvEscape(c)).join(","))].join("\n") + "\n";
+}
+export const bookingPrintData = (b: Booking) => ({ page: { size: "A4", widthMm: 210, heightMm: 297 },
+  code: b.code ?? b.id, serial: b.serial ?? null, customer: b.customer, phone: b.phone, service: b.service,
+  startAt: new Date(b.startAt).toISOString(), durationMin: b.durationMin, status: b.status,
+  priceBdt: b.priceBdt ?? null, advanceBdt: b.advanceBdt, advancePaidBdt: b.advancePaidBdt,
+  advanceTxnId: b.advanceTxnId ?? null, note: b.note ?? null });

@@ -1,4 +1,4 @@
-import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { sha256, hmacSha256 } from "./complete";
 import type { Role } from "./auth";
 
 /**
@@ -38,8 +38,10 @@ const atLeast = (a: Actor | null | undefined, min: Role) =>
 
 export type PaylinkStatus = "pending" | "paid" | "expired" | "cancelled";
 export type PaidVia = "verified-callback" | "owner-confirm";
+export type PaylinkPurpose = "general" | "credit" | "whatsapp";
 export type PaymentLink = {
   id: string; workspaceId: string; createdBy: string;
+  purpose?: PaylinkPurpose; whatsappMonths?: number; creditAmount?: number;
   shopName?: string; title: string; orderId?: string;
   payerName?: string; payerPhone?: string;
   amountBdt: number; currency: "BDT"; status: PaylinkStatus;
@@ -59,14 +61,15 @@ export type CreateResult = {
 export type ConfirmResult = {
   links: PaymentLink[]; link?: PaymentLink; paid: boolean;
   duplicate?: boolean; error?: PaylinkError; detail?: string;
+  activation?: { purpose: PaylinkPurpose; creditAmount?: number; whatsappMonths?: number; amountBdt: number; linkId: string };
+  ownerNotification?: { kind: "paylink-paid"; text: string; refId: string; at: number; status: "queued"; delivered: false };
 };
 
-const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
 export const hashPayToken = (token: string) => sha256(token);
 export function verifyPayToken(link: PaymentLink, token: string): boolean {
   if (!token) return false;
-  const a = Buffer.from(hashPayToken(token)), b = Buffer.from(link.tokenHash);
-  return a.length === b.length && timingSafeEqual(a, b);
+  const a = hashPayToken(token), b = link.tokenHash;
+  return a.length === b.length && [...a].reduce((acc, c, i) => acc | (c.charCodeAt(0) ^ b.charCodeAt(i)), 0) === 0;
 }
 
 /** Asia/Dhaka calendar day (YYYY-MM-DD) — the quota day boundary. */
@@ -111,6 +114,7 @@ export function createPaymentLink(
   input: {
     title: string; amountBdt: number; shopName?: string; orderId?: string;
     payerName?: string; payerPhone?: string; ttlMs?: number; expiresAt?: number;
+    purpose?: PaylinkPurpose; whatsappMonths?: number;
   },
   now = Date.now(),
   opts: { token?: string; id?: string } = {},
@@ -122,6 +126,18 @@ export function createPaymentLink(
     return { links, error: "invalid_input", detail: "Title required (max 120 characters)." };
   const amountErr = validatePaylinkAmount(input.amountBdt);
   if (amountErr) return { links, error: "invalid_input", detail: amountErr };
+  const purpose: PaylinkPurpose = input.purpose ?? "general";
+  if (!["general","credit","whatsapp"].includes(purpose))
+    return { links, error: "invalid_input", detail: "Purpose must be general, credit or whatsapp." };
+  if (purpose === "credit" && input.amountBdt < 1000)
+    return { links, error: "invalid_input", detail: "Credit top-up links are minimum ৳1,000 (1 credit = ৳1)." };
+  if (purpose === "whatsapp") {
+    const m = input.whatsappMonths ?? 0;
+    if (!Number.isInteger(m) || m < 1 || m > 12)
+      return { links, error: "invalid_input", detail: "WhatsApp links need whatsappMonths 1–12." };
+    if (input.amountBdt !== m * 1000)
+      return { links, error: "invalid_input", detail: `WhatsApp is ৳1,000/month: ${m} month(s) = ৳${m * 1000}, not ৳${input.amountBdt}.` };
+  }
   const payerPhone = input.payerPhone ? normalizeBdPhone(input.payerPhone) : undefined;
   if (input.payerPhone && !payerPhone)
     return { links, error: "invalid_input", detail: "Payer phone must be a valid BD mobile (01XXXXXXXXX)." };
@@ -134,15 +150,18 @@ export function createPaymentLink(
     return { links, error: "daily_limit", remainingToday: 0,
       detail: `Daily limit reached: max ${MAX_PAYLINKS_PER_DAY} payment links per workspace per day (Asia/Dhaka). Try again tomorrow.` };
 
-  const token = opts.token ?? randomBytes(32).toString("base64url");
+  const token = opts.token ?? (() => { const a = new Uint8Array(32); globalThis.crypto.getRandomValues(a);
+    return btoa(String.fromCharCode(...a)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, ""); })();
   const link: PaymentLink = {
-    id: opts.id ?? `PL-${now.toString(36).toUpperCase()}-${randomBytes(3).toString("hex").toUpperCase()}`,
+    id: opts.id ?? `PL-${now.toString(36).toUpperCase()}-${[...globalThis.crypto.getRandomValues(new Uint8Array(3))].map(x=>x.toString(16).padStart(2,"0")).join("").toUpperCase()}`,
     workspaceId: actor.workspaceId, createdBy: actor.userId,
     shopName: input.shopName?.trim().slice(0, 80) || undefined,
     title, orderId: input.orderId?.trim().slice(0, 64) || undefined,
     payerName: input.payerName?.trim().slice(0, 80) || undefined,
     payerPhone: payerPhone ?? undefined,
-    amountBdt: input.amountBdt, currency: "BDT", status: "pending",
+    amountBdt: input.amountBdt, currency: "BDT", status: "pending", purpose,
+    whatsappMonths: purpose === "whatsapp" ? input.whatsappMonths : undefined,
+    creditAmount: purpose === "credit" ? input.amountBdt : undefined,
     tokenHash: hashPayToken(token), createdAt: now, expiresAt,
   };
   return {
@@ -178,6 +197,7 @@ export type PayerView = {
   payerName: string | null; amountBdt: number; amountFormatted: string;
   currency: "BDT"; status: PaylinkStatus; payable: boolean;
   createdAt: string; expiresAt: string; paidAt: string | null; note: string;
+  purpose: PaylinkPurpose; purposeLabel: string; whatsappMonths: number | null; creditAmount: number | null;
 };
 
 /** No-login payer view: token is the credential. Null = unknown id OR bad token. */
@@ -195,6 +215,10 @@ export function payerView(
     createdAt: new Date(link.createdAt).toISOString(),
     expiresAt: new Date(link.expiresAt).toISOString(),
     paidAt: link.paidAt ? new Date(link.paidAt).toISOString() : null,
+    purpose: link.purpose ?? "general",
+    purposeLabel: link.purpose === "credit" ? `${link.creditAmount ?? link.amountBdt} credits top-up`
+      : link.purpose === "whatsapp" ? `WhatsApp subscription ${link.whatsappMonths} month(s)` : "Payment",
+    whatsappMonths: link.whatsappMonths ?? null, creditAmount: link.creditAmount ?? null,
     note: status === "paid" ? "Paid. Keep the receipt from the shop."
       : status === "pending" ? "Pay the exact amount before expiry. The shop confirms payment — a screenshot alone is not confirmation."
       : status === "expired" ? "This payment link has expired. Ask the shop for a new link."
@@ -213,9 +237,9 @@ export function verifyCallbackHmac(
 ): boolean {
   if (!secret?.trim() || !signature?.trim()) return false;
   const given = signature.trim().replace(/^sha256=/i, "").toLowerCase();
-  const expected = createHmac("sha256", secret).update(rawBody).digest("hex");
-  const a = Buffer.from(given), b = Buffer.from(expected);
-  return a.length === b.length && timingSafeEqual(a, b);
+  const expected = hmacSha256(secret, rawBody);
+  return given.length === expected.length &&
+    [...given].reduce((acc, c, i) => acc | (c.charCodeAt(0) ^ expected.charCodeAt(i)), 0) === 0;
 }
 
 export type PaymentProof =
@@ -271,7 +295,10 @@ export function confirmPaymentLink(
       ? (proof as Extract<PaymentProof, { kind: "verified-callback" }>).provider.trim() : undefined,
     confirmedBy: kind === "owner-confirm" ? actor!.userId : undefined,
   };
-  return { links: links.map((l) => (l.id === id ? paid : l)), link: paid, paid: true };
+  return { links: links.map((l) => (l.id === id ? paid : l)), link: paid, paid: true,
+    activation: { purpose: paid.purpose ?? "general", creditAmount: paid.creditAmount, whatsappMonths: paid.whatsappMonths, amountBdt: paid.amountBdt, linkId: paid.id },
+    ownerNotification: { kind: "paylink-paid", refId: paid.id, at: now, status: "queued", delivered: false,
+      text: `Payment link ${paid.id} paid ${formatBdt(paid.amountBdt)} (${paid.purpose ?? "general"}) via ${kind}, ref ${ref}.` } };
 }
 
 const maskPhone = (p?: string) => (p ? `${p.slice(0, 5)}***${p.slice(-3)}` : null);
@@ -417,6 +444,8 @@ export type FakeOrderInput = {
   previousOrders?: number; previousCancelsOrReturns?: number;
   samePhoneOrders24h?: number; samePhoneNames?: number;
   orderedAtHourDhaka?: number; // 0-23
+  formFillMs?: number; // time from form open to submit; bots are near-instant
+  honeypotFilled?: boolean; bannedPhone?: boolean;
 };
 export type FakeSignal = { code: string; label: string; points: number; detail: string };
 export type FakeOrderScore = {
@@ -466,6 +495,10 @@ export function scoreFakeOrder(o: FakeOrderInput): FakeOrderScore {
   const good = o.previousOrders ?? 0;
   if (good >= 3) add("repeat_customer", "Repeat customer", -20, `${good} previous completed orders.`);
   else if (good >= 1) add("repeat_customer", "Returning customer", -10, `${good} previous completed order(s).`);
+  if (o.bannedPhone) add("banned_phone", "Phone is banned", 100, "This phone was banned after a blocked fake order.");
+  if (o.honeypotFilled) add("honeypot", "Honeypot field filled", 50, "Hidden form field was filled — bot signal.");
+  if (o.formFillMs !== undefined && o.formFillMs < 3000)
+    add("form_too_fast", "Form submitted too fast", o.formFillMs < 1000 ? 30 : 15, `Form filled in ${o.formFillMs}ms — human name/phone/address takes longer.`);
   const hour = o.orderedAtHourDhaka;
   if (hour !== undefined && hour >= 1 && hour < 5)
     add("night_order", "Ordered 1-5am", 5, "Weak signal only — many real customers order at night.");
@@ -512,4 +545,51 @@ export function resolveOrderReview(
       return { ok: false, orderId: scored.orderId, error: "Approving a Doubtful order needs a verification note (e.g. called, confirmed)." };
   }
   return { ok: true, orderId: scored.orderId, decision };
+}
+
+/** Copy-ready message to send the payer (WhatsApp/Messenger/SMS text). */
+export function paylinkCopyMessage(link: PaymentLink, path: string, origin = ""): string {
+  const url = origin ? `${origin.replace(/\/$/, "")}${path}` : path;
+  const what = link.purpose === "credit" ? `${link.creditAmount ?? link.amountBdt} credits top-up`
+    : link.purpose === "whatsapp" ? `WhatsApp subscription (${link.whatsappMonths} month(s))` : link.title;
+  return `Assalamu alaikum! ${link.shopName ? `${link.shopName} — ` : ""}${what}: ${formatBdt(link.amountBdt)}. Pay here: ${url} (link expires ${new Date(link.expiresAt).toISOString().slice(0,10)}). After paying, please share the transaction ID — payment is confirmed by the shop/provider, a screenshot alone is not confirmation.`;
+}
+/* -------- fake-order block: cancel + ban, unban, compare -------- */
+export type PhoneBan = { phone: string; reason: string; orderId?: string; at: number; bannedBy?: string };
+export function banPhone(bans: PhoneBan[], phoneRaw: string, reason: string, opts: { orderId?: string; bannedBy?: string } = {}, now = Date.now()) {
+  const phone = normalizeBdPhone(phoneRaw);
+  if (!phone) return { bans, error: "bad_phone", detail: "Valid BD mobile needed to ban." };
+  if (!reason.trim()) return { bans, error: "reason_required", detail: "Ban reason needed." };
+  if (bans.some((b) => b.phone === phone)) return { bans, duplicate: true, detail: "Phone already banned." };
+  const ban: PhoneBan = { phone, reason: reason.trim(), orderId: opts.orderId, bannedBy: opts.bannedBy, at: now };
+  return { bans: [ban, ...bans], ban };
+}
+export const isPhoneBanned = (bans: PhoneBan[], phoneRaw?: string) => {
+  const phone = normalizeBdPhone(phoneRaw); return Boolean(phone && bans.some((b) => b.phone === phone));
+};
+export function unbanPhone(bans: PhoneBan[], phoneRaw: string, actor: Actor) {
+  if (!atLeast(actor, "ADMIN")) return { bans, error: "forbidden", detail: "Unbanning needs OWNER/ADMIN." };
+  const phone = normalizeBdPhone(phoneRaw);
+  if (!phone || !bans.some((b) => b.phone === phone)) return { bans, error: "not_found", detail: "Phone is not banned." };
+  return { bans: bans.filter((b) => b.phone !== phone), unbanned: phone };
+}
+/** Block decision for a scored order: cancel it and (optionally) ban the
+ *  phone. Returns actions for the caller to apply — never auto-applied. */
+export function blockFakeOrder(scored: FakeOrderScore, order: FakeOrderInput, actor: Actor,
+  opts: { ban?: boolean; note?: string } = {}, now = Date.now()) {
+  if (!atLeast(actor, "AGENT")) return { ok: false, error: "forbidden", detail: "AGENT+ required." };
+  if (scored.action !== "block" && !opts.note?.trim())
+    return { ok: false, error: "note_required", detail: "Blocking a non-block-scored order needs a note." };
+  return { ok: true, orderId: order.id, actions: ["cancel-order", ...(opts.ban === false ? [] : ["ban-phone"])] as string[],
+    cancel: { orderId: order.id, reason: opts.note?.trim() || `Fake-order block (score ${scored.score}): ${scored.reasons.join(", ")}`, at: now },
+    ban: opts.ban === false ? null : { phone: normalizeBdPhone(order.phone), reason: `Fake order ${order.id} blocked (score ${scored.score})`, orderId: order.id, bannedBy: actor.userId, at: now } };
+}
+/** Side-by-side compare data for two orders (review UI / duplicate check). */
+export function compareOrders(a: FakeOrderInput, b: FakeOrderInput) {
+  const fields = ["name","phone","address","totalBdt","qty","payment","previousOrders","previousCancelsOrReturns","samePhoneOrders24h","formFillMs"] as const;
+  const rows = fields.map((f) => ({ field: f, a: a[f] ?? null, b: b[f] ?? null, same: (a[f] ?? null) === (b[f] ?? null) }));
+  const sa = scoreFakeOrder(a), sb = scoreFakeOrder(b);
+  return { rows, samePhone: Boolean(normalizeBdPhone(a.phone)) && normalizeBdPhone(a.phone) === normalizeBdPhone(b.phone),
+    scores: { a: { score: sa.score, verdict: sa.verdict, action: sa.action }, b: { score: sb.score, verdict: sb.verdict, action: sb.action } },
+    scoreDelta: sb.score - sa.score };
 }

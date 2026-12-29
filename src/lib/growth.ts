@@ -28,18 +28,33 @@ export type Enrollment = {
   sentLog: { at: number; text: string; demo: true }[];
 };
 export type Segment = "recent-23h" | "buyers" | "leads" | "all-opted-in";
+export type BroadcastCard = { title: string; subtitle?: string; buttons: { label: string; payload: string }[] };
 export type Broadcast = {
   id: string; title: string; message: string; segment: Segment;
   scheduledAt: number; status: "scheduled" | "sent-demo" | "blocked";
   recipientIds: string[]; excluded: number; createdAt: number; note?: string;
+  testSentAt?: number; testRecipient?: string; offer?: string; offerExpiresAt?: number;
+  cards?: BroadcastCard[]; audienceTags?: string[];
 };
-export type Lead = { id: string; name: string; phone: string; interest: string; status: "new" | "contacted" | "qualified" | "won" | "lost"; source: string; at: number };
-export type Booking = { id: string; customer: string; phone: string; service: string; date: string; time: string; status: "pending" | "confirmed" | "cancelled"; note?: string; at: number };
+export type Lead = { id: string; name: string; phone: string; interest: string; status: "new" | "contacted" | "qualified" | "won" | "lost"; source: string; at: number; starred?: boolean; pageId?: string; snoozedUntil?: number };
+export const LEAD_STATUS_LABELS = { new:"New", contacted:"Follow-up", qualified:"Qualified", won:"Won", lost:"Lost" } as const;
+export type Booking = { id: string; customer: string; phone: string; service: string; date: string; time: string; status: "pending" | "confirmed" | "cancelled" | "no-show"; note?: string; at: number; priceBdt?: number; serial?: number; code?: string; advanceTxnId?: string };
 export type Shipment = { id: string; orderId: string; courier: "steadfast" | "pathao" | "manual"; trackingCode: string; status: "created" | "picked" | "in-transit" | "delivered" | "returned"; customerId?: string; updatedAt: number };
 export type GrowthState = {
   customers: CustomerProfile[]; enrollments: Enrollment[]; broadcasts: Broadcast[];
   leads: Lead[]; bookings: Booking[]; shipments: Shipment[]; log: string[];
+  followupsEnabled?: boolean; broadcastsEnabled?: boolean; leadPages?: { pageId: string; enabled: boolean }[];
 };
+export function normalizeGrowth(s: GrowthState): GrowthState {
+  return { ...s, followupsEnabled: s.followupsEnabled ?? true, broadcastsEnabled: s.broadcastsEnabled ?? true, leadPages: s.leadPages ?? [] };
+}
+export const setGrowthSwitch = (s: GrowthState, key: "followupsEnabled" | "broadcastsEnabled", enabled: boolean): GrowthState =>
+  log({ ...normalizeGrowth(s), [key]: enabled }, `${key === "followupsEnabled" ? "Follow-ups" : "Broadcasts"} switch ${enabled ? "ON" : "OFF"} (demo).`);
+export function setLeadPageSwitchGrowth(s: GrowthState, pageId: string, enabled: boolean): GrowthState {
+  const base = normalizeGrowth(s);
+  return log({ ...base, leadPages: [...(base.leadPages ?? []).filter((x)=>x.pageId!==pageId), { pageId, enabled }] },
+    `Lead capture for page ${pageId} ${enabled ? "ON" : "OFF (default)"} (demo).`);
+}
 
 export function seedGrowth(now = Date.now()): GrowthState {
   return {
@@ -61,6 +76,7 @@ export const inWindow = (c: CustomerProfile, now: number) => !c.optedOut && now 
 const log = (s: GrowthState, text: string): GrowthState => ({ ...s, log: [text, ...s.log].slice(0, 60) });
 
 export function enroll(s: GrowthState, customerId: string, kind: FollowupKind, now = Date.now(), refId?: string): { state: GrowthState; enrollment?: Enrollment; error?: string } {
+  if (s.followupsEnabled === false) return { state: s, error: "Follow-ups switch is OFF — not enrolled." };
   const c = s.customers.find((x) => x.id === customerId);
   if (!c) return { state: s, error: "Customer not found." };
   if (c.optedOut) return { state: s, error: "Customer opted out — follow-up not enrolled." };
@@ -95,6 +111,7 @@ export function applyOptOut(s: GrowthState, customerId: string): GrowthState {
 
 /** Scheduler tick: send due steps (demo-labelled) only inside 23h window + not opted out. */
 export function runDueFollowups(s: GrowthState, now = Date.now()): { state: GrowthState; sent: number; blocked: number } {
+  if (s.followupsEnabled === false) return { state: s, sent: 0, blocked: 0 };
   let sent = 0, blocked = 0;
   const enrollments = s.enrollments.map((e) => {
     if (e.status !== "active" || now < e.nextDueAt) return e;
@@ -113,22 +130,27 @@ export function runDueFollowups(s: GrowthState, now = Date.now()): { state: Grow
   return { state, sent, blocked };
 }
 
-export function segmentRecipients(s: GrowthState, segment: Segment, now = Date.now()): { recipients: CustomerProfile[]; excluded: number } {
+export function segmentRecipients(s: GrowthState, segment: Segment, now = Date.now(), audienceTags?: string[]): { recipients: CustomerProfile[]; excluded: number } {
   const pool = s.customers.filter((c) =>
-    segment === "buyers" ? c.totalOrders > 0 :
-    segment === "leads" ? c.tags.includes("lead") : true);
+    (segment === "buyers" ? c.totalOrders > 0 :
+    segment === "leads" ? c.tags.includes("lead") : true)
+    && (!audienceTags?.length || audienceTags.some((t)=>c.tags.includes(t))));
   const recipients = pool.filter((c) => inWindow(c, now));
   return { recipients, excluded: pool.length - recipients.length };
 }
 
-export function createBroadcast(s: GrowthState, input: { title: string; message: string; segment: Segment; scheduledAt: number }, now = Date.now()): { state: GrowthState; broadcast?: Broadcast; error?: string } {
+export function createBroadcast(s: GrowthState, input: { title: string; message: string; segment: Segment; scheduledAt: number; offer?: string; offerExpiresAt?: number; cards?: BroadcastCard[]; audienceTags?: string[] }, now = Date.now()): { state: GrowthState; broadcast?: Broadcast; error?: string } {
+  if (s.broadcastsEnabled === false) return { state: s, error: "Broadcast switch is OFF — not scheduled." };
   if (!input.title.trim() || !input.message.trim()) return { state: s, error: "Title and message needed." };
-  const { recipients, excluded } = segmentRecipients(s, input.segment, Math.max(now, input.scheduledAt));
+  for (const c of input.cards ?? []) if (!c.title.trim() || !c.buttons?.length || c.buttons.length > 3)
+    return { state: s, error: "Each broadcast card needs a title and 1–3 buttons." };
+  const { recipients, excluded } = segmentRecipients(s, input.segment, Math.max(now, input.scheduledAt), input.audienceTags);
   if (recipients.length === 0)
     return { state: s, error: "No recipients inside the 23h window — broadcast blocked. No cold outreach." };
   const b: Broadcast = { id: id("BC-"), title: input.title, message: input.message, segment: input.segment,
     scheduledAt: input.scheduledAt, status: "scheduled", recipientIds: recipients.map((r) => r.id),
-    excluded, createdAt: now, note: "23h window only; opted-out and stale customers excluded." };
+    excluded, createdAt: now, offer: input.offer, offerExpiresAt: input.offerExpiresAt, cards: input.cards, audienceTags: input.audienceTags,
+    note: "23h window only; test-send required before it can send-demo." };
   return { state: log({ ...s, broadcasts: [b, ...s.broadcasts] }, `Broadcast scheduled (demo): ${recipients.length} in-window, ${excluded} excluded.`), broadcast: b };
 }
 
@@ -136,6 +158,8 @@ export function runDueBroadcasts(s: GrowthState, now = Date.now()): { state: Gro
   let sent = 0;
   const broadcasts = s.broadcasts.map((b) => {
     if (b.status !== "scheduled" || now < b.scheduledAt) return b;
+    if (s.broadcastsEnabled === false || !b.testSentAt) { sent++; return { ...b, status: "blocked" as const,
+      note: s.broadcastsEnabled === false ? "Broadcast switch OFF — blocked, nothing sent." : "Test-send gate: send a test first — blocked, nothing sent." }; }
     const stillIn = b.recipientIds.filter((cid) => { const c = s.customers.find((x) => x.id === cid); return c && inWindow(c, now); });
     sent++;
     return { ...b, status: stillIn.length ? "sent-demo" as const : "blocked" as const, recipientIds: stillIn,
@@ -145,19 +169,29 @@ export function runDueBroadcasts(s: GrowthState, now = Date.now()): { state: Gro
   return { state: sent ? log({ ...s, broadcasts }, `Broadcast tick (demo): ${sent} processed. No real message sent.`) : s, sent };
 }
 
-export function addLead(s: GrowthState, input: { name: string; phone: string; interest: string }, now = Date.now()): { state: GrowthState; error?: string } {
+export function addLead(s: GrowthState, input: { name: string; phone: string; interest: string; pageId?: string }, now = Date.now()): { state: GrowthState; error?: string; duplicateWarning?: string } {
+  if (input.pageId && !(s.leadPages ?? []).some((x)=>x.pageId===input.pageId && x.enabled))
+    return { state: s, error: `Lead capture for page ${input.pageId} is OFF (default) — enable it first.` };
   if (!input.name.trim() || !/^01[3-9]\d{8}$/.test(input.phone.replace(/[\s-]/g, ""))) return { state: s, error: "Name + valid BD mobile needed." };
-  const lead: Lead = { id: id("LD-"), name: input.name, phone: input.phone, interest: input.interest || "General", status: "new", source: "Manual (demo)", at: now };
+  const dupe = s.leads.find((l)=>l.phone.replace(/[\s-]/g,"")===input.phone.replace(/[\s-]/g,"") && !["won","lost"].includes(l.status));
+  if (dupe) return { state: s, error: `Duplicate warning: open lead ${dupe.id} already has this phone.`, duplicateWarning: dupe.id };
+  const lead: Lead = { id: id("LD-"), name: input.name, phone: input.phone, interest: input.interest || "General", status: "new", source: input.pageId ? `Page ${input.pageId} (demo)` : "Manual (demo)", at: now, pageId: input.pageId, starred: false };
   return { state: log({ ...s, leads: [lead, ...s.leads] }, `Lead added (demo): ${lead.name}.`) };
 }
 export const setLeadStatus = (s: GrowthState, leadId: string, status: Lead["status"]) =>
   ({ ...s, leads: s.leads.map((l) => l.id === leadId ? { ...l, status } : l) });
 
-export function addBooking(s: GrowthState, input: { customer: string; phone: string; service: string; date: string; time: string }, now = Date.now()): { state: GrowthState; error?: string } {
+export function addBooking(s: GrowthState, input: { customer: string; phone: string; service: string; date: string; time: string; priceBdt?: number; note?: string }, now = Date.now()): { state: GrowthState; error?: string; warnings?: string[] } {
   if (!input.customer.trim() || !input.service.trim() || !input.date || !input.time) return { state: s, error: "Customer, service, date and time needed." };
   if (!/^01[3-9]\d{8}$/.test(input.phone.replace(/[\s-]/g, ""))) return { state: s, error: "Valid BD mobile needed." };
-  const b: Booking = { id: id("BK-"), ...input, status: "pending", at: now };
-  return { state: log({ ...s, bookings: [b, ...s.bookings] }, `Booking pending (demo): ${b.service} ${b.date} ${b.time}. Human confirms — never auto-confirmed.`) };
+  const startAt = new Date(`${input.date}T${input.time}:00`).getTime();
+  const warnings: string[] = [];
+  if (Number.isFinite(startAt) && startAt <= now) warnings.push("Booking date/time is in the past.");
+  if (Number.isFinite(startAt) && startAt - now > 24 * 3600_000) warnings.push("More than 24h away — reconfirm closer to the day.");
+  const serial = s.bookings.filter((x)=>x.date===input.date).length + 1;
+  const b: Booking = { id: id("BK-"), ...input, status: "pending", at: now, serial,
+    code: `BK-${input.date.replace(/-/g,"")}-${String(serial).padStart(3,"0")}` };
+  return { state: log({ ...s, bookings: [b, ...s.bookings] }, `Booking pending (demo) ${b.code}: ${b.service} ${b.date} ${b.time}. Human confirms — never auto-confirmed.`), warnings };
 }
 export const setBookingStatus = (s: GrowthState, bookingId: string, status: Booking["status"]) =>
   ({ ...s, bookings: s.bookings.map((b) => b.id === bookingId ? { ...b, status } : b) });
@@ -167,7 +201,7 @@ export type EnvLike = Record<string, string | undefined>;
 export function courierHealth(env: EnvLike = process.env) {
   return {
     steadfast: env.STEADFAST_API_KEY && env.STEADFAST_SECRET_KEY ? "configured" : "not_connected",
-    pathao: env.PATHAO_CLIENT_ID && env.PATHAO_CLIENT_SECRET && env.PATHAO_USERNAME && env.PATHAO_PASSWORD ? "configured" : "not_connected",
+    pathao: env.PATHAO_CLIENT_ID && env.PATHAO_CLIENT_SECRET && env.PATHAO_ACCESS_TOKEN && env.PATHAO_STORE_ID ? "configured" : "not_connected",
     sms: env.SMS_API_KEY && env.SMS_SENDER_ID ? "configured" : "not_connected",
   } as const;
 }
@@ -181,10 +215,11 @@ export async function createConsignment(
   try {
     const url = courier === "steadfast" ? "https://portal.steadfast.com.bd/api/v1/create_order" : "https://api-hermes.pathao.com/aladdin/api/v1/orders";
     const res = await fetchFn(url, { method: "POST", headers: { "Content-Type": "application/json",
-      ...(courier === "steadfast" ? { "Api-Key": env.STEADFAST_API_KEY!, "Secret-Key": env.STEADFAST_SECRET_KEY! } : {}) },
+      ...(courier === "steadfast" ? { "Api-Key": env.STEADFAST_API_KEY!, "Secret-Key": env.STEADFAST_SECRET_KEY! }
+        : { Authorization: `Bearer ${env.PATHAO_ACCESS_TOKEN}` }) },
       body: JSON.stringify(courier === "steadfast"
         ? { invoice: order.orderId, recipient_name: order.name, recipient_phone: order.phone, recipient_address: order.address, cod_amount: order.codBdt }
-        : { merchant_order_id: order.orderId, recipient_name: order.name, recipient_phone: order.phone, recipient_address: order.address, amount_to_collect: order.codBdt }) });
+        : { store_id: Number(env.PATHAO_STORE_ID) || env.PATHAO_STORE_ID, merchant_order_id: order.orderId, recipient_name: order.name, recipient_phone: order.phone, recipient_address: order.address, amount_to_collect: order.codBdt, item_type: 2, delivery_type: 48 }) });
     if (!res.ok) return { ok: false, status: "provider_error", error: `${courier} HTTP ${res.status} — no consignment confirmed.` };
     const data = (await res.json()) as Record<string, unknown>;
     const consignment = data.consignment as Record<string, unknown> | undefined;
@@ -252,3 +287,29 @@ export const DEMO_ANALYTICS: AnalyticsInput = {
   ],
   creditsSpent: 68, creditsBalance: 50, leads: 9, bookings: 3,
 };
+
+export function testBroadcast(s: GrowthState, broadcastId: string, testRecipient: string, now = Date.now()): { state: GrowthState; error?: string } {
+  const b = s.broadcasts.find((x) => x.id === broadcastId);
+  if (!b) return { state: s, error: "Broadcast not found." };
+  if (!testRecipient.trim()) return { state: s, error: "Test recipient needed — send the test to yourself first." };
+  if (/\{\{[^}]+\}\}/.test(b.message)) return { state: s, error: "Message still has {{placeholders}}." };
+  const next = { ...s, broadcasts: s.broadcasts.map((x) => x.id === broadcastId ? { ...x, testSentAt: now, testRecipient } : x) };
+  return { state: log(next, `Broadcast test sent-demo to ${testRecipient} (demo, no real message). Gate open for "${b.title}".`) };
+}
+export function broadcastOfferContext(s: GrowthState, now = Date.now()): string | null {
+  if (s.broadcastsEnabled === false) return null;
+  const b = s.broadcasts.find((x) => x.offer && x.testSentAt && (!x.offerExpiresAt || now < x.offerExpiresAt));
+  return b ? `Active broadcast offer (${b.title}): ${b.offer}. Mention only if relevant; do not invent extra discount.` : null;
+}
+export const toggleLeadStarGrowth = (s: GrowthState, leadId: string): GrowthState =>
+  ({ ...s, leads: s.leads.map((l) => l.id === leadId ? { ...l, starred: !l.starred } : l) });
+export function searchLeadsGrowth(s: GrowthState, q: string, opts: { starredOnly?: boolean; status?: Lead["status"] } = {}) {
+  const needle = q.trim().toLowerCase();
+  return s.leads.filter((l) => (!needle || `${l.name} ${l.phone} ${l.interest}`.toLowerCase().includes(needle))
+    && (!opts.starredOnly || l.starred) && (!opts.status || l.status === opts.status));
+}
+export function leadStatsGrowth(s: GrowthState, now = Date.now()) {
+  return { total: s.leads.length, starred: s.leads.filter((l)=>l.starred).length,
+    untouched: s.leads.filter((l)=>l.status==="new" && now-l.at>=86400_000).length,
+    byStatus: Object.fromEntries(Object.keys(LEAD_STATUS_LABELS).map((k)=>[k, s.leads.filter((l)=>l.status===k).length])) };
+}

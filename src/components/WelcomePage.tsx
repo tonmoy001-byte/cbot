@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useMemo, useState } from "react";
-import { seedBrain } from "@/lib/catalog";
+import { seedBrain, type Brain } from "@/lib/catalog";
 import { isHttpsUrl, normalizeWelcome, resolveWelcome, seedWelcome, type SequenceStep, type StepKind, type WelcomeConfig } from "@/lib/sequence";
 
 const card = "min-w-0 rounded-3xl border border-line bg-card p-5";
@@ -14,8 +14,12 @@ export function WelcomePage() {
   const [config, setConfig] = useState<WelcomeConfig>(seedWelcome);
   const [mounted, setMounted] = useState(false);
   const [saved, setSaved] = useState("");
+  const [origin, setOrigin] = useState("");
+  const [brain, setBrain] = useState<Brain>(seedBrain);
   useEffect(() => {
     try { const raw = localStorage.getItem("cbot-welcome-v1"); if (raw) setConfig(normalizeWelcome(JSON.parse(raw))); } catch {}
+    setOrigin(window.location.origin);
+    fetch("/api/orders?brain=1").then((r) => r.json()).then((d) => { if (d.brain) setBrain(d.brain); }).catch(() => {});
     setMounted(true);
   }, []);
   const save = (c: WelcomeConfig) => {
@@ -34,7 +38,7 @@ export function WelcomePage() {
     if (j < 0 || j >= steps.length) return;
     [steps[i], steps[j]] = [steps[j], steps[i]]; save({ ...config, steps });
   };
-  const preview = useMemo(() => resolveWelcome(config, seedBrain, "https://cbot-ivory.vercel.app"), [config]);
+  const preview = useMemo(() => resolveWelcome(config, brain, origin || undefined), [config, brain, origin]);
   if (!mounted) return <p className="mt-6 rounded-2xl bg-paper p-3 text-sm text-muted">Loading welcome editor…</p>;
   return <div className="mt-6 grid min-w-0 gap-4 xl:grid-cols-[minmax(0,1fr)_380px]">
     <section className={card}>
@@ -52,6 +56,9 @@ export function WelcomePage() {
             {KINDS.map(([k, label]) => <option key={k} value={k}>{label}</option>)}</select>
           <label className="flex items-center gap-1 text-sm"><input type="checkbox" checked={s.enabled}
             onChange={(e) => patch(i, { enabled: e.target.checked })} /> on</label>
+          <label className="flex items-center gap-1 text-sm text-muted">delay
+            <input className="w-20 rounded-lg border border-line bg-card px-2 py-1 text-sm" type="number" min={0} max={5000} step={100}
+              value={s.delayMs} aria-label="Step delay ms" onChange={(e) => patch(i, { delayMs: Number(e.target.value) || 0 })} /> ms</label>
           <span className="ml-auto flex gap-1">
             <button className={ghost} onClick={() => move(i, -1)} aria-label="Move up">↑</button>
             <button className={ghost} onClick={() => move(i, 1)} aria-label="Move down">↓</button>
@@ -68,7 +75,7 @@ export function WelcomePage() {
           <p className="mt-1 text-xs text-muted">{isHttpsUrl(s.url) ? "URL ok — media step send hobe." : "Valid https URL nai — ekhon text fallback jabe, media fake hobe na."}</p>
         </>}
         {s.kind === "product-cards" && <div className="mt-2 flex flex-wrap gap-2">
-          {seedBrain.products.map((p) => {
+          {brain.products.map((p) => {
             const on = (s.productIds ?? []).includes(p.id);
             return <button key={p.id} className={on ? btn : ghost} aria-pressed={on} onClick={() =>
               patch(i, { productIds: on ? (s.productIds ?? []).filter((x) => x !== p.id) : [...(s.productIds ?? []), p.id] })}>
@@ -85,7 +92,7 @@ export function WelcomePage() {
     </section>
     <section className={card} aria-label="Welcome preview">
       <h2 className="text-xl font-bold">Customer preview</h2>
-      <p className="mt-1 text-sm text-muted">First message → ei order e jay. Card button tap simulator e test kora jay.</p>
+      <p className="mt-1 text-sm text-muted">First message → ei order e jay{origin ? ` · origin ${origin}` : ""}. Card button tap simulator e test kora jay.</p>
       <div className="mt-4 space-y-3 rounded-3xl bg-paper p-3">
         {!config.enabled && <p className="text-sm text-muted">Welcome off — normal reply jabe.</p>}
         {preview.map((o, i) => o.kind === "cards"
@@ -102,7 +109,7 @@ export function WelcomePage() {
                   <span key={r.payload} className="rounded-full border border-moss px-3 py-1 text-xs font-bold">{r.title}</span>)}</div></div>
             : o.kind === "media"
               ? <p key={i} className="max-w-[90%] rounded-2xl bg-card p-3 text-sm"><b>{o.media}</b> · {o.caption ?? o.url}</p>
-              : <p key={i} className="max-w-[90%] rounded-2xl bg-card p-3 text-sm">{o.text}</p>)}
+              : <p key={i} className="max-w-[90%] rounded-2xl bg-card p-3 text-sm">{o.text}{o.delayMs ? <span className="block text-xs text-muted">delay {o.delayMs}ms</span> : null}</p>)}
       </div>
     </section>
   </div>;

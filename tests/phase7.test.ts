@@ -47,19 +47,20 @@ test("widget: 200 msgs/visitor/day limit, per visitor, resets next Dhaka day", (
 });
 
 test("shop cart totals: delivery, free-above, discount cap, stock cap", () => {
-  let cart = addToCart([], "p1", 1, seedBrain).cart;
-  let t = cartTotals(cart, seedBrain, "Dhaka", 500);
+  let cart = addToCart([], "p1", 1, seedBrain, "Black").cart;
+  let t = cartTotals(cart, seedBrain, "Dhaka", 500, "WELCOME");
+  assert.equal(cartTotals(cart, seedBrain, "Dhaka", 500).discount, 0); // no code, no public discount
   assert.equal(t.subtotal, 1450);
   assert.equal(t.delivery, 60);
   assert.equal(t.discount, 100); // capped in code
   assert.equal(t.total, 1410);
-  cart = addToCart(cart, "p1", 1, seedBrain).cart; // 2 x 1450 = 2900, free Dhaka delivery
+  cart = addToCart(cart, "p1", 1, seedBrain, "Black").cart; // 2 x 1450 = 2900, free Dhaka delivery
   t = cartTotals(cart, seedBrain, "Dhaka");
   assert.equal(t.delivery, 0);
   assert.equal(t.total, 2900);
   assert.equal(cartTotals(cart, seedBrain, "nowhere").total, null); // never guess
   assert.match(addToCart([], "p2", 1, seedBrain).error!, /out of stock/);
-  const capped = addToCart([], "p4", 99, seedBrain);
+  const capped = addToCart([], "p4", 99, seedBrain, "M");
   assert.equal(capped.cart[0].qty, 12);
 });
 

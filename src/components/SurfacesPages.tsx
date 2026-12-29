@@ -1,8 +1,8 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { bdt, seedBrain } from "@/lib/catalog";
+import { bdt, productSlug, seedBrain, type Brain } from "@/lib/catalog";
 import {
-  AI_DISCLOSURE, WIDGET_DAILY_LIMIT, addToCart, calendarByDay, cartTotals, checkoutCod,
+  AI_DISCLOSURE, WIDGET_DAILY_LIMIT, addToCart, calendarByDay, captureLead, cartTotals, searchProducts,
   createSocialPost, dhakaDayKey, seedSocialPosts, shopSummary, widgetEmbedSnippet,
   type CartItem, type SocialPlatform, type SocialPost, type WidgetMessage,
 } from "@/lib/surfaces";
@@ -74,7 +74,21 @@ export function WidgetChat() {
     <div className="mt-3 flex-1 space-y-2 overflow-y-auto rounded-3xl border border-line bg-card p-4" aria-live="polite">
       {messages.length === 0 && <p className="text-sm text-muted">Ask about a product — e.g. “earbuds dam koto?” or “delivery time”. Type “human” for handover.</p>}
       {messages.map((m) => <div key={m.seq} className={m.from === "visitor" ? "flex justify-end" : "flex justify-start"}>
-        <p className={`max-w-[85%] whitespace-pre-wrap rounded-2xl px-3 py-2 text-sm ${m.from === "visitor" ? "bg-moss text-white" : "bg-paper"}`}>{m.text}</p>
+        <div className="max-w-[92%]">
+          <p className={`whitespace-pre-wrap rounded-2xl px-3 py-2 text-sm ${m.from === "visitor" ? "bg-moss text-white" : "bg-paper"}`}>{m.text}</p>
+          {m.sequence?.filter((o) => o.kind === "cards").map((o, i) => o.kind === "cards" && (
+            <div key={i} className="mt-2 flex gap-2 overflow-x-auto pb-1">{o.cards.map((c) =>
+              <article key={c.title} className="w-52 shrink-0 rounded-2xl border border-line bg-paper p-3">
+                {c.imageUrl
+                  // eslint-disable-next-line @next/next/no-img-element
+                  ? <img src={c.imageUrl} alt={c.title} className="h-20 w-full rounded-xl object-cover" />
+                  : <div className="flex h-20 items-center justify-center rounded-xl bg-card text-sm font-black">No photo yet</div>}
+                <h4 className="mt-2 text-sm font-bold">{c.title}</h4><p className="text-xs text-muted">{c.subtitle}</p>
+                <div className="mt-2 space-y-1">{c.buttons.map((b) => b.url
+                  ? <a key={b.title} href={b.url} className="block rounded-full bg-moss px-3 py-1.5 text-center text-xs font-bold text-white">{b.title}</a>
+                  : <span key={b.title} className="block rounded-full bg-moss px-3 py-1.5 text-center text-xs font-bold text-white">{b.title}</span>)}</div>
+              </article>)}</div>))}
+        </div>
       </div>)}
     </div>
     {error && <p className="mt-2 rounded-2xl bg-card p-3 text-sm">{error}</p>}
@@ -88,76 +102,144 @@ export function WidgetChat() {
   </div>;
 }
 
-export function ShopPage() {
+export function ShopPage({ initialBrain = seedBrain }: { initialBrain?: Brain }) {
+  const [brain, setBrain] = useState<Brain>(initialBrain);
   const [cart, setCart] = useState<CartItem[]>([]);
-  const [zone, setZone] = useState("Dhaka");
+  const [zone, setZone] = useState("");
   const [discount, setDiscount] = useState(0);
+  const [offerCode, setOfferCode] = useState("");
+  const [query, setQuery] = useState(""); const [category, setCategory] = useState("");
+  const [variant, setVariant] = useState<Record<string, string>>({});
   const [customer, setCustomer] = useState({ name: "", phone: "", address: "" });
+  const [leadPhone, setLeadPhone] = useState("");
   const [msg, setMsg] = useState("");
-  const totals = cartTotals(cart, seedBrain, zone, discount);
+  const [tracking, setTracking] = useState("");
+  const totals = cartTotals(cart, brain, zone, discount, offerCode || undefined);
+  const products = searchProducts(brain, query, category);
+  const open = brain.shop?.open !== false;
+  const saveBrain = (b: Brain) => { setBrain(b);
+    fetch("/api/orders", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "brain", brain: b }) }).catch(() => {}); };
+  const checkout = async () => {
+    const r = await fetch("/api/orders", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ items: cart, zone, ...customer, discountReq: discount, offerCode: offerCode || undefined, source: "Website" }) });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) { setMsg(data.error ?? "Checkout failed."); return; }
+    setTracking(data.trackingPath ?? data.statusPath ?? "");
+    setMsg(`Order ${data.order.id} — Pending Website, total ${bdt(data.order.total)} COD${data.order.delivery === null ? " (delivery charge later)" : ""}. Team queue te geche (demo), human confirm korben. Nothing charged.`);
+    setCart([]);
+  };
+  const lead = (kind: "abandoned-cart" | "stock-notify", productId?: string) => {
+    const r = captureLead(brain, { kind, phone: leadPhone || customer.phone, productId, cart });
+    if (r.error) { setMsg(r.error); return; }
+    saveBrain(r.brain); setMsg(r.duplicate ? "Already captured (demo) — no message sent." : "Captured (demo) — restock/abandoned follow-up queue, no message sent yet.");
+  };
 
   return <div className="mx-auto w-full max-w-5xl p-4 sm:p-8">
     <header className="flex flex-wrap items-end justify-between gap-3">
       <div>
-        <p className="text-sm font-semibold text-muted">Shop website · demo</p>
-        <h1 className="text-3xl font-black">Demo Gadget House</h1>
-        <p className="mt-1 text-sm text-muted">Sample catalog, prices from the same catalog the AI uses. Cash on Delivery only — online payment not connected.</p>
+        <p className="text-sm font-semibold text-muted">Shop website · demo · /shop · {brain.shop?.slug}</p>
+        <h1 className="text-3xl font-black">{brain.shop?.name ?? "Demo Gadget House"}</h1>
+        <p className="mt-1 text-sm text-muted">Sample catalog, prices from the same brain the AI uses. Cash on Delivery only — online payment not connected.</p>
       </div>
-      <a className={ghost} href="/widget">Chat with AI assistant</a>
+      <span className="flex gap-2">
+        <button className={ghost} onClick={() => saveBrain({ ...brain, shop: { open: !open, slug: brain.shop?.slug ?? "demo-gadget-house", name: brain.shop?.name ?? "Demo Gadget House" } })}>
+          {open ? "Close shop (demo toggle)" : "Open shop"}</button>
+        <a className={ghost} href="/widget">Chat with AI assistant</a>
+      </span>
     </header>
-    <section className="mt-6 grid gap-4 sm:grid-cols-2">
-      {seedBrain.products.map((p) => <article key={p.id} className={card}>
+    {!open && <p className="mt-4 rounded-2xl bg-card p-4 text-sm font-bold" role="status">Shop ekhon closed — order neya hocche na.</p>}
+    <div className="mt-5 flex flex-wrap gap-2">
+      <input className={`${input} max-w-xs`} placeholder="Search name / SKU / slug" value={query} onChange={(e) => setQuery(e.target.value)} aria-label="Search products" />
+      <button className={!category ? btn : ghost} onClick={() => setCategory("")}>All</button>
+      {brain.categories.map((c) => <button key={c} className={category === c ? btn : ghost} onClick={() => setCategory(c)}>{c}</button>)}
+    </div>
+    <section className="mt-4 grid gap-4 sm:grid-cols-2">
+      {products.map((p) => <article key={p.id} className={card}>
         <div className="flex items-start justify-between gap-3">
-          <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl bg-paper text-lg font-black">{p.photoLabel}</div>
+          {p.imageUrl?.startsWith("https://")
+            // eslint-disable-next-line @next/next/no-img-element
+            ? <img src={p.imageUrl} alt={p.name} className="h-14 w-14 shrink-0 rounded-2xl object-cover" />
+            : <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl bg-paper text-lg font-black">{p.photoLabel}</div>}
           <span className="rounded-full bg-paper px-2 py-1 text-xs font-semibold">{p.stock > 0 ? `Stock ${p.stock}` : "Out of stock"}</span>
         </div>
         <h2 className="mt-3 font-bold">{p.name}</h2>
-        <p className="text-sm text-muted">{p.category} · {p.sku}{p.variants.length ? ` · ${p.variants.map((v) => `${v.label}: ${v.stock}`).join(", ")}` : ""}</p>
-        <div className="mt-3 flex items-center justify-between">
+        <p className="text-sm text-muted">{p.category} · {p.sku} · /landing/{productSlug(p)}{p.variants.length ? ` · ${p.variants.map((v) => `${v.label}: ${v.stock}`).join(", ")}` : ""}</p>
+        {p.variants.length > 0 && <div className="mt-2 flex flex-wrap gap-2">{p.variants.map((v) =>
+          <button key={v.label} disabled={v.stock <= 0} aria-pressed={variant[p.id] === v.label}
+            className={variant[p.id] === v.label ? btn : ghost} onClick={() => setVariant({ ...variant, [p.id]: v.label })}>
+            {v.label} ({v.stock > 0 ? v.stock : "out"})</button>)}</div>}
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
           <b>{bdt(p.priceBdt)}</b>
-          <button className={btn} disabled={p.stock <= 0} onClick={() => {
-            const r = addToCart(cart, p.id, 1, seedBrain); setCart(r.cart); setMsg(r.error ?? `${p.name} added to cart (demo).`);
-          }}>Add to cart</button>
+          <span className="flex flex-wrap gap-2">
+            <a className={btn} href={`/order/${p.id}`}>Order</a>
+            <a className={ghost} href={`/landing/${productSlug(p)}`}>Details</a>
+            <button className={ghost} disabled={p.stock <= 0 || !open} onClick={() => {
+              const r = addToCart(cart, p.id, 1, brain, variant[p.id]); setCart(r.cart); setMsg(r.error ?? `${p.name}${variant[p.id] ? ` (${variant[p.id]})` : ""} added to cart.`);
+            }}>Add to cart</button>
+            {p.stock <= 0 && <button className={ghost} onClick={() => lead("stock-notify", p.id)}>Notify me</button>}
+          </span>
         </div>
+        <p className="mt-2 text-xs text-muted">Delivery {brain.delivery.map((d) => `${d.zone} ${bdt(d.chargeBdt)} (ETA ${d.eta})`).join(" · ")}</p>
       </article>)}
+      {products.length === 0 && <p className="rounded-2xl bg-card p-4 text-sm text-muted">No live product matches.</p>}
     </section>
     <section className={`${card} mt-4`}>
-      <h2 className="text-xl font-bold">Cart + COD checkout (demo)</h2>
+      <h2 className="text-xl font-bold">Cart + COD checkout</h2>
       {totals.lines.length === 0 ? <p className="mt-2 text-sm text-muted">Cart is empty.</p> :
-        <ul className="mt-2 space-y-1 text-sm">{totals.lines.map((l) => <li key={l.product.id} className="flex justify-between gap-2">
-          <span>{l.product.name} × {l.qty}</span><b>{bdt(l.lineTotal)}</b></li>)}</ul>}
-      <div className="mt-3 grid gap-2 sm:grid-cols-3">
+        <ul className="mt-2 space-y-1 text-sm">{totals.lines.map((l, i) => <li key={i} className="flex justify-between gap-2">
+          <span>{l.product.name}{l.variant ? ` (${l.variant})` : ""} × {l.qty}</span><b>{bdt(l.lineTotal)}</b></li>)}</ul>}
+      <div className="mt-3 grid gap-2 sm:grid-cols-4">
         <select className={input} value={zone} onChange={(e) => setZone(e.target.value)} aria-label="Delivery zone">
-          <option>Dhaka</option><option>Outside Dhaka</option>
+          <option value="">Zone unset — charge later</option><option>Dhaka</option><option>Outside Dhaka</option>
         </select>
+        <input className={input} placeholder="Offer code e.g. WELCOME" value={offerCode} onChange={(e) => setOfferCode(e.target.value)} aria-label="Offer code" />
         <input className={input} type="number" min={0} value={discount} aria-label="Requested discount"
           onChange={(e) => setDiscount(Number(e.target.value) || 0)} placeholder="Discount ask (৳)" />
-        <p className="rounded-xl bg-paper px-3 py-2 text-sm">{shopSummary(totals)}<span className="block text-xs text-muted">Discount cap {bdt(totals.discountCap)} enforced in code.</span></p>
+        <p className="rounded-xl bg-paper px-3 py-2 text-sm">{shopSummary(totals)}
+          <span className="block text-xs text-muted">{totals.discountReason === "offer-applied" ? `Coupon applied, cap ${bdt(totals.discountCap)}.` : "Public discount needs a valid offer code."}</span></p>
       </div>
       <div className="mt-3 grid gap-2 sm:grid-cols-3">
         <input className={input} placeholder="Your name" value={customer.name} onChange={(e) => setCustomer({ ...customer, name: e.target.value })} />
         <input className={input} placeholder="Mobile 01XXXXXXXXX" value={customer.phone} onChange={(e) => setCustomer({ ...customer, phone: e.target.value })} />
         <input className={input} placeholder="Delivery address" value={customer.address} onChange={(e) => setCustomer({ ...customer, address: e.target.value })} />
       </div>
-      <button className={`${btn} mt-3`} onClick={() => {
-        const r = checkoutCod(cart, seedBrain, { ...customer, zone });
-        setMsg(r.error ?? `Order ${r.order!.id} placed as demo — ${bdt(r.order!.totalBdt)}, ${r.order!.payment}. Status: ${r.order!.status}. A human confirms before dispatch; nothing was charged.`);
-        if (r.order) setCart([]);
-      }}>Place COD order (demo)</button>
-      {msg && <p className="mt-3 rounded-2xl bg-paper p-3 text-sm">{msg}</p>}
+      <div className="mt-3 flex flex-wrap gap-2">
+        <button className={btn} disabled={!open} onClick={checkout}>Place COD order</button>
+        <input className={`${input} max-w-56`} placeholder="Phone for notify / abandoned cart" value={leadPhone} onChange={(e) => setLeadPhone(e.target.value)} />
+        <button className={ghost} onClick={() => lead("abandoned-cart")}>Save cart — remind me</button>
+      </div>
+      {msg && <p className="mt-3 rounded-2xl bg-paper p-3 text-sm" role="status">{msg}
+        {tracking && <> <a className="font-bold underline" href={tracking}>Track order</a></>}</p>}
     </section>
   </div>;
 }
 
 export function WebsitePage() {
   const [origin, setOrigin] = useState("https://your-domain.example");
-  useEffect(() => { setOrigin(window.location.origin); }, []);
+  const [domains, setDomains] = useState("");
+  const [domainMsg, setDomainMsg] = useState("");
+  useEffect(() => { setOrigin(window.location.origin);
+    fetch("/api/orders?brain=1").then((r) => r.json()).then((d) => setDomains((d.brain?.widget?.allowedDomains ?? []).join(", "))).catch(() => {}); }, []);
   return <div className="mt-6 min-w-0 space-y-4">
     <Note>Phase 7 surfaces, demo-labelled. Website widget answers from the catalog with <b>AI disclosure</b>, {WIDGET_DAILY_LIMIT} messages/visitor/day, cursor polling. Shop is COD demo; online payment stays gated (Phase 5).</Note>
     <section className={card}>
       <h2 className="text-xl font-bold">Website chat widget</h2>
       <p className="mt-1 text-sm text-muted">Paste this embed script on the shop website. It opens <code>/widget</code> in a panel; voice button stays disabled until an STT provider key is set.</p>
       <pre className="mt-3 overflow-x-auto rounded-2xl bg-paper p-3 text-xs">{widgetEmbedSnippet(origin)}</pre>
+      <h3 className="mt-5 font-bold">Widget domain allowlist</h3>
+      <p className="mt-1 text-sm text-muted">Empty = demo open. Set domains to enforce — other origins get 403. Widget AI replies debit 1 credit (saved/clarify free), ledger server-side.</p>
+      <div className="mt-2 flex flex-wrap gap-2">
+        <input className={`${input} max-w-md`} placeholder="shop.example, www.shop.example" value={domains} onChange={(e) => setDomains(e.target.value)} aria-label="Allowed widget domains" />
+        <button className={btn} onClick={async () => {
+          const d = await fetch("/api/orders?brain=1").then((r) => r.json()).catch(() => null);
+          if (!d?.brain) { setDomainMsg("Could not load brain."); return; }
+          const brain = { ...d.brain, widget: { allowedDomains: domains.split(",").map((x: string) => x.trim()).filter(Boolean) } };
+          const r = await fetch("/api/orders", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "brain", brain }) });
+          setDomainMsg(r.ok ? "Allowlist saved to shared brain." : "Save failed.");
+        }}>Save allowlist</button>
+      </div>
+      {domainMsg && <p className="mt-2 text-sm" role="status">{domainMsg}</p>}
       <div className="mt-3 flex flex-wrap gap-2">
         <a className={btn} href="/widget">Open widget demo</a>
         <a className={ghost} href="/shop">Open shop demo</a>

@@ -1,10 +1,11 @@
 "use client";
 import { useEffect, useState } from "react";
 import {
-  DEMO_ANALYTICS, SEQUENCES, addBooking, addLead, addManualShipment, applyOptOut,
-  computeAnalytics, createBroadcast, enroll, inWindow, onCustomerReply, onOrderPlaced,
-  runDueBroadcasts, runDueFollowups, seedGrowth, setBookingStatus, setLeadStatus,
-  updateShipment, type FollowupKind, type GrowthState, type Segment, type Shipment,
+  DEMO_ANALYTICS, LEAD_STATUS_LABELS, SEQUENCES, addBooking, addLead, addManualShipment, applyOptOut,
+  broadcastOfferContext, computeAnalytics, createBroadcast, enroll, inWindow, leadStatsGrowth,
+  normalizeGrowth, onCustomerReply, onOrderPlaced, runDueBroadcasts, runDueFollowups, searchLeadsGrowth,
+  seedGrowth, setBookingStatus, setGrowthSwitch, setLeadPageSwitchGrowth, setLeadStatus, testBroadcast,
+  toggleLeadStarGrowth, updateShipment, type FollowupKind, type GrowthState, type Segment, type Shipment,
 } from "@/lib/growth";
 
 const card = "min-w-0 rounded-3xl border border-line bg-card p-5";
@@ -18,7 +19,7 @@ function useGrowth() {
   const [state, setState] = useState<GrowthState>(() => seedGrowth());
   const [mounted, setMounted] = useState(false);
   useEffect(() => {
-    try { const raw = localStorage.getItem("cbot-growth-v1"); if (raw) setState(JSON.parse(raw)); } catch {}
+    try { const raw = localStorage.getItem("cbot-growth-v1"); if (raw) setState(normalizeGrowth(JSON.parse(raw))); } catch {}
     setMounted(true);
   }, []);
   const save = (s: GrowthState) => { setState(s); try { localStorage.setItem("cbot-growth-v1", JSON.stringify(s)); } catch {} };
@@ -34,7 +35,10 @@ export function GrowthPage() {
   const [bcMsg, setBcMsg] = useState("Assalamu alaikum! Demo offer for our recent customers. Reply STOP to opt out. (AI assistant)");
   const [segment, setSegment] = useState<Segment>("recent-23h");
   const [lead, setLead] = useState({ name: "", phone: "", interest: "" });
-  const [booking, setBooking] = useState({ customer: "", phone: "", service: "Product demo call", date: "", time: "11:00" });
+  const [booking, setBooking] = useState({ customer: "", phone: "", service: "Product demo call", date: "", time: "11:00", priceBdt: 0, note: "" });
+  const [offer, setOffer] = useState("");
+  const [leadSearch, setLeadSearch] = useState("");
+  const [pageId, setPageId] = useState("page-demo");
   if (!mounted) return <Note>Loading demo growth…</Note>;
   const now = Date.now();
 
@@ -48,6 +52,15 @@ export function GrowthPage() {
   return <div className="mt-6 min-w-0 space-y-4">
     <Note>Phase 6 growth code, demo-labelled. Follow-ups and broadcasts only inside the <b>23-hour window</b> — no cold outreach, opted-out customers always excluded. Courier (Steadfast/Pathao) and SMS are credential-gated <b>not connected</b>; manual tracking works as demo. State saves in this browser only.</Note>
     {msg && <p className="rounded-2xl bg-card p-3 text-sm">{msg}</p>}
+    <section className={`${card} flex flex-wrap items-center gap-3 text-sm`}>
+      <b>Switches (demo)</b>
+      <button className={ghost} onClick={() => save(setGrowthSwitch(state, "followupsEnabled", state.followupsEnabled === false))}>Follow-ups: {state.followupsEnabled === false ? "OFF" : "ON"}</button>
+      <button className={ghost} onClick={() => save(setGrowthSwitch(state, "broadcastsEnabled", state.broadcastsEnabled === false))}>Broadcasts: {state.broadcastsEnabled === false ? "OFF" : "ON"}</button>
+      <input className="w-36 rounded-xl border border-line bg-paper px-2 py-1.5" value={pageId} onChange={(e) => setPageId(e.target.value)} aria-label="Page id" />
+      <button className={ghost} onClick={() => { const on = (state.leadPages ?? []).some((x) => x.pageId === pageId && x.enabled); save(setLeadPageSwitchGrowth(state, pageId, !on)); }}>
+        Lead capture {pageId}: {(state.leadPages ?? []).some((x) => x.pageId === pageId && x.enabled) ? "ON" : "OFF (default)"}</button>
+      {broadcastOfferContext(state) && <span className="text-muted">Agent context: {broadcastOfferContext(state)}</span>}
+    </section>
 
     <section className={card} id="followups">
       <h2 className="text-xl font-bold">Follow-up sequences</h2>
@@ -89,14 +102,17 @@ export function GrowthPage() {
         </select>
       </div>
       <textarea className={`${input} mt-2`} rows={2} value={bcMsg} onChange={(e) => setBcMsg(e.target.value)} />
+      <input className={`${input} mt-2`} placeholder="Offer for agent context (optional, e.g. 20% off earbuds this week)" value={offer} onChange={(e) => setOffer(e.target.value)} />
       <button className={`${btn} mt-2`} onClick={() => {
-        const r = createBroadcast(state, { title: bcTitle, message: bcMsg, segment, scheduledAt: Date.now() });
-        save(r.state); setMsg(r.error ?? `Broadcast scheduled (demo): ${r.broadcast!.recipientIds.length} in-window recipient(s), ${r.broadcast!.excluded} excluded. Run scheduler tick to send-demo.`);
+        const r = createBroadcast(state, { title: bcTitle, message: bcMsg, segment, scheduledAt: Date.now(), offer: offer || undefined, cards: [{ title: bcTitle, buttons: [{ label: "Order now", payload: "ORDER" }, { label: "Details", payload: "DETAILS" }] }] });
+        save(r.state); setMsg(r.error ?? `Broadcast scheduled (demo): ${r.broadcast!.recipientIds.length} in-window recipient(s), ${r.broadcast!.excluded} excluded. Send a test first (gate), then run scheduler tick.`);
       }}>Schedule broadcast (demo)</button>
       <ul className="mt-3 space-y-2 text-sm">
         {state.broadcasts.map((b) => <li key={b.id} className="rounded-2xl bg-paper p-3">
           <b>{b.title}</b> · {b.segment} · <span className="rounded-full bg-card px-2 py-0.5 text-xs font-bold">{b.status}</span>
-          <span className="block text-xs text-muted">{b.recipientIds.length} recipient(s), {b.excluded} excluded · {b.note}</span>
+          <span className="block text-xs text-muted">{b.recipientIds.length} recipient(s), {b.excluded} excluded · {b.testSentAt ? "test sent ✓ gate open" : "test-send required"} · {b.note}</span>
+          {b.cards?.map((c, i) => <span key={i} className="mt-1 block rounded-xl bg-card p-2 text-xs">Card: {c.title} — {c.buttons.map((x) => x.label).join(" / ")}</span>)}
+          {!b.testSentAt && b.status === "scheduled" && <button className={`${ghost} mt-2`} onClick={() => { const r = testBroadcast(state, b.id, "owner (demo)"); save(r.state); setMsg(r.error ?? "Test sent-demo — gate open. Run scheduler tick to send-demo."); }}>Send test (demo)</button>}
         </li>)}
       </ul>
     </section>
@@ -104,16 +120,18 @@ export function GrowthPage() {
     <div className="grid gap-4 lg:grid-cols-2">
       <section className={card} id="leads">
         <h2 className="text-xl font-bold">Leads</h2>
+        <p className="mt-1 text-sm text-muted">{(() => { const st = leadStatsGrowth(state); return `${st.total} leads · ${st.starred} starred · ${st.untouched} untouched (24h+)`; })()}</p>
+        <input className={`${input} mt-2`} placeholder="Search leads (name/phone/interest)" value={leadSearch} onChange={(e) => setLeadSearch(e.target.value)} />
         <div className="mt-3 grid gap-2">
           <input className={input} placeholder="Name" value={lead.name} onChange={(e) => setLead({ ...lead, name: e.target.value })} />
           <input className={input} placeholder="BD mobile 01XXXXXXXXX" value={lead.phone} onChange={(e) => setLead({ ...lead, phone: e.target.value })} />
           <input className={input} placeholder="Interest" value={lead.interest} onChange={(e) => setLead({ ...lead, interest: e.target.value })} />
           <button className={btn} onClick={() => { const r = addLead(state, lead); save(r.state); setMsg(r.error ?? "Lead added (demo)."); }}>Add lead (demo)</button>
         </div>
-        <ul className="mt-3 space-y-2 text-sm">{state.leads.map((l) => <li key={l.id} className="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-paper p-3">
-          <span><b>{l.name}</b> · {l.interest}<span className="block text-xs text-muted">{l.phone} · {l.source}</span></span>
+        <ul className="mt-3 space-y-2 text-sm">{searchLeadsGrowth(state, leadSearch).map((l) => <li key={l.id} className="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-paper p-3">
+          <span><button aria-label="Star lead" onClick={() => save(toggleLeadStarGrowth(state, l.id))}>{l.starred ? "★" : "☆"}</button> <b>{l.name}</b> · {l.interest}<span className="block text-xs text-muted">{l.phone} · {l.source}</span></span>
           <select className="rounded-xl border border-line bg-card px-2 py-1 text-sm" value={l.status} onChange={(e) => save(setLeadStatus(state, l.id, e.target.value as typeof l.status))}>
-            {["new", "contacted", "qualified", "won", "lost"].map((s) => <option key={s}>{s}</option>)}
+            {(["new", "contacted", "qualified", "won", "lost"] as const).map((s) => <option key={s} value={s}>{LEAD_STATUS_LABELS[s]}</option>)}
           </select></li>)}</ul>
       </section>
 
@@ -128,12 +146,16 @@ export function GrowthPage() {
             <input className={input} type="date" value={booking.date} onChange={(e) => setBooking({ ...booking, date: e.target.value })} />
             <input className={input} type="time" value={booking.time} onChange={(e) => setBooking({ ...booking, time: e.target.value })} />
           </div>
-          <button className={btn} onClick={() => { const r = addBooking(state, booking); save(r.state); setMsg(r.error ?? "Booking pending (demo) — human confirms."); }}>Add booking (demo)</button>
+          <div className="grid grid-cols-2 gap-2">
+            <input className={input} type="number" min={0} placeholder="Price ৳" value={booking.priceBdt || ""} onChange={(e) => setBooking({ ...booking, priceBdt: Number(e.target.value) })} />
+            <input className={input} placeholder="Note" value={booking.note} onChange={(e) => setBooking({ ...booking, note: e.target.value })} />
+          </div>
+          <button className={btn} onClick={() => { const r = addBooking(state, booking); save(r.state); setMsg(r.error ?? `Booking pending (demo) — human confirms.${r.warnings?.length ? " Warning: " + r.warnings.join(" ") : ""}`); }}>Add booking (demo)</button>
         </div>
         <ul className="mt-3 space-y-2 text-sm">{state.bookings.map((b) => <li key={b.id} className="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-paper p-3">
-          <span><b>{b.service}</b> · {b.customer}<span className="block text-xs text-muted">{b.date} {b.time} · {b.phone}</span></span>
+          <span><b>{b.service}</b> · {b.customer}<span className="block text-xs text-muted">{b.code ?? b.id} · serial {b.serial ?? "-"} · {b.date} {b.time} · {b.phone}{b.priceBdt ? ` · ৳${b.priceBdt}` : ""}{b.note ? ` · ${b.note}` : ""}</span></span>
           <select className="rounded-xl border border-line bg-card px-2 py-1 text-sm" value={b.status} onChange={(e) => save(setBookingStatus(state, b.id, e.target.value as typeof b.status))}>
-            {["pending", "confirmed", "cancelled"].map((s) => <option key={s}>{s}</option>)}
+            {["pending", "confirmed", "cancelled", "no-show"].map((s) => <option key={s}>{s}</option>)}
           </select></li>)}</ul>
       </section>
     </div>

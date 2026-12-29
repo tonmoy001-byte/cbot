@@ -40,13 +40,21 @@ export async function POST(req: Request) {
   const actions: string[] = [];
   for (const ev of parseWebhook(payload)) {
     const mediaConfig = getMediaConfig();
-    const r = await handleMetaEvent(ev, { engine: serverStore.engine, adapter, dedupe: serverStore.dedupe, origin: new URL(req.url).origin, media: { adapters: new HttpMediaAdapters(mediaConfig), pricing: mediaConfig } });
+    const r = await handleMetaEvent(ev, { engine: serverStore.engine, adapter, dedupe: serverStore.dedupe,
+      expectedPageId: config.pageId, channelStore: serverStore.channelStore,
+      postCommentRules: serverStore.postRules,
+      onLead: (lead) => { serverStore.leads = [lead, ...serverStore.leads].slice(0, 500); },
+      origin: new URL(req.url).origin, media: { adapters: new HttpMediaAdapters(mediaConfig), pricing: mediaConfig } });
     serverStore.engine = r.engine;
     actions.push(r.action);
     console.info(JSON.stringify({ event: "meta_webhook", kind: ev.kind, action: r.action, pageId: ev.pageId ?? null }));
     if (r.action === "batched_15s" && r.conversationId) {
       const convId = r.conversationId, psid = ev.senderId ?? "";
-      const waitMs = Math.min(15_000, Math.max(0, Number(process.env.META_BATCH_WAIT_MS ?? 3000) || 0));
+      // Per-page wait (default 15s = 15000ms); env override only if explicitly set.
+      const envWait = process.env.META_BATCH_WAIT_MS;
+      const waitMs = envWait !== undefined
+        ? Math.min(120_000, Math.max(0, Number(envWait) || 0))
+        : Math.min(120_000, Math.max(0, (r.channel?.waitSeconds ?? 15) * 1000));
       // after() keeps the serverless function alive past the response;
       // a bare setTimeout+unref is frozen/killed on Vercel (no-reply bug).
       after(async () => {

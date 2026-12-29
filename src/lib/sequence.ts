@@ -1,4 +1,4 @@
-import { bdt, type Brain, type Product } from "./catalog";
+import { bdt, isLive, productSlug, type Brain, type Product } from "./catalog";
 
 /**
  * P0 welcome sequence + cards (clean-room).
@@ -20,7 +20,7 @@ export type Outbound =
   | { kind: "text"; text: string; free: boolean; source: string; delayMs?: number }
   | { kind: "media"; media: "image" | "video" | "audio"; url: string; caption?: string; free: boolean; source: string; delayMs?: number }
   | { kind: "cards"; cards: OutCard[]; free: boolean; source: string; delayMs?: number }
-  | { kind: "quick-replies"; text: string; replies: { title: string; payload: string }[]; free: boolean; source: string };
+  | { kind: "quick-replies"; text: string; replies: { title: string; payload: string }[]; free: boolean; source: string; delayMs?: number };
 
 export const seedWelcome: WelcomeConfig = {
   enabled: true,
@@ -80,13 +80,18 @@ export function parsePayload(p: string): { action: "order" | "details" | "catego
 }
 
 /** One product card: photo (if owner supplied), name, price, code, stock, Order/Details. */
+export const productPagePath = (productId: string) => `/landing/${encodeURIComponent(productId)}`;
+export const productLandingPath = (p: Product) => `/landing/${encodeURIComponent(productSlug(p))}`;
 export function productCard(p: Product, origin?: string): OutCard {
-  const buttons: CardButton[] = [
-    { title: "Order korun", payload: payload.order(p.id) },
-    { title: "Details", payload: payload.details(p.id) },
-  ];
+  // AiPraktor spec: exactly 2 buttons. With a public origin both open pages
+  // (Order -> checkout page, Details -> product page); without one they are
+  // postback payloads the chat handler resolves. Never a fake URL.
   const base = origin ? httpsUrl(origin) : null;
-  if (base) buttons.push({ title: "Order page", url: new URL(orderPagePath(p.id), base).toString() });
+  const buttons: CardButton[] = base
+    ? [{ title: "Order korun", url: new URL(orderPagePath(p.id), base).toString() },
+       { title: "Details", url: new URL(productLandingPath(p), base).toString() }]
+    : [{ title: "Order korun", payload: payload.order(p.id) },
+       { title: "Details", payload: payload.details(p.id) }];
   return {
     title: p.name.slice(0, 80),
     subtitle: `${bdt(p.priceBdt)}, ${p.stock > 0 ? `stock ${p.stock}` : "stock out"} · code ${p.sku}`.slice(0, 80),
@@ -101,7 +106,7 @@ export function categoryReplies(brain: Brain) {
   return brain.categories.slice(0, 13).map((c) => ({ title: c.slice(0, 20), payload: payload.category(c) }));
 }
 export function categoryProducts(brain: Brain, category: string) {
-  return brain.products.filter((p) => p.category.toLowerCase() === category.toLowerCase());
+  return brain.products.filter((p) => isLive(p) && p.category.toLowerCase() === category.toLowerCase());
 }
 
 /** Resolve enabled steps to ordered outbound messages. All welcome steps are free. */
@@ -111,19 +116,19 @@ export function resolveWelcome(config: WelcomeConfig, brain: Brain, origin?: str
   for (const step of config.steps) {
     if (!step.enabled) continue;
     if (step.kind === "text") {
-      if (step.body.trim()) out.push({ kind: "text", text: step.body.trim(), free: true, source: `welcome:${step.id}` });
+      if (step.body.trim()) out.push({ kind: "text", text: step.body.trim(), free: true, source: `welcome:${step.id}`, delayMs: step.delayMs });
     } else if (step.kind === "image" || step.kind === "video" || step.kind === "audio") {
       const url = httpsUrl(step.url);
-      if (url) out.push({ kind: "media", media: step.kind, url, caption: step.body.trim() || undefined, free: true, source: `welcome:${step.id}` });
-      else if (step.body.trim()) out.push({ kind: "text", text: step.body.trim(), free: true, source: `welcome:${step.id}:media-fallback` });
+      if (url) out.push({ kind: "media", media: step.kind, url, caption: step.body.trim() || undefined, free: true, source: `welcome:${step.id}`, delayMs: step.delayMs });
+      else if (step.body.trim()) out.push({ kind: "text", text: step.body.trim(), free: true, source: `welcome:${step.id}:media-fallback`, delayMs: step.delayMs });
     } else if (step.kind === "product-cards") {
       const chosen = (step.productIds?.length
         ? step.productIds.flatMap((id) => brain.products.filter((p) => p.id === id))
-        : brain.products.filter((p) => p.stock > 0)).slice(0, 10);
-      if (step.body.trim()) out.push({ kind: "text", text: step.body.trim(), free: true, source: `welcome:${step.id}` });
-      if (chosen.length) out.push({ kind: "cards", cards: productCards(chosen, origin), free: true, source: `welcome:${step.id}` });
+        : brain.products.filter((p) => isLive(p) && p.stock > 0)).slice(0, 10);
+      if (step.body.trim()) out.push({ kind: "text", text: step.body.trim(), free: true, source: `welcome:${step.id}`, delayMs: step.delayMs });
+      if (chosen.length) out.push({ kind: "cards", cards: productCards(chosen, origin), free: true, source: `welcome:${step.id}`, delayMs: step.delayMs });
     } else if (step.kind === "category-buttons") {
-      out.push({ kind: "quick-replies", text: step.body.trim() || "Kon category dekhben?", replies: categoryReplies(brain), free: true, source: `welcome:${step.id}` });
+      out.push({ kind: "quick-replies", text: step.body.trim() || "Kon category dekhben?", replies: categoryReplies(brain), free: true, source: `welcome:${step.id}`, delayMs: step.delayMs });
     }
   }
   return out;
@@ -144,20 +149,23 @@ export function detailsLine(p: Product): string {
 }
 
 /** Receipt card for a created order, with status link button when origin known. */
-export function receiptCard(order: { id: string; productName: string; qty: number; total: number; status: string },
-  statusUrl?: string): OutCard {
+export function receiptCard(order: { id: string; productName: string; qty: number; total: number; status: string; statusPath?: string },
+  statusPath?: string, origin?: string): OutCard {
+  const path = statusPath ?? order.statusPath ?? `/order/status/${order.id}`;
+  const base = origin ? httpsUrl(origin) : null;
+  const url = httpsUrl(path) ?? (base && path.startsWith("/") ? new URL(path, base).toString() : path.startsWith("/") ? path : undefined);
   return {
     title: `Order ${order.id}`.slice(0, 80),
     subtitle: `${order.productName} × ${order.qty} · total ${bdt(order.total)} COD · ${order.status}`.slice(0, 80),
-    buttons: statusUrl && httpsUrl(statusUrl) ? [{ title: "Order status", url: statusUrl }] : [],
+    buttons: url ? [{ title: "Order status", url }] : [],
   };
 }
 
 /** Saved-reply slash picker: filter by shortcut/trigger/answer after "/". */
-export function slashMatches<T extends { trigger: string; answer: string; shortcut?: string }>(query: string, replies: T[]): T[] {
+export function slashMatches<T extends { trigger: string; answer: string; shortcut?: string; name?: string }>(query: string, replies: T[]): T[] {
   const q = query.replace(/^\//, "").trim().toLowerCase();
   if (!query.startsWith("/")) return [];
   return replies.filter((r) =>
-    !q || r.trigger.toLowerCase().includes(q) || r.answer.toLowerCase().includes(q) ||
+    !q || r.trigger.toLowerCase().includes(q) || (r.name ?? "").toLowerCase().includes(q) || r.answer.toLowerCase().includes(q) ||
     (r.shortcut ?? "").toLowerCase().includes(q)).slice(0, 8);
 }

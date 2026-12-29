@@ -1,7 +1,9 @@
 // Phase 7 surfaces: website widget, shop, social scheduler, IG/WhatsApp/TikTok.
 // Credential-gated, fail-closed. Nothing real is sent or published without keys.
-import { answer, bdt, cappedDiscount, findDelivery, type Brain } from "./catalog";
-import { resolveWelcome, seedWelcome, type Outbound } from "./sequence";
+import { answer, bdt, cappedDiscount, findDelivery, findProduct, isLive, searchProducts, type Brain, type LeadCapture } from "./catalog";
+import { productCard, resolveWelcome, seedWelcome, type Outbound } from "./sequence";
+import { createPublicOrder, orderStore, type OrderStore } from "./orders";
+export { searchProducts };
 
 let seq = 9000;
 const id = (p: string) => `${p}${++seq}`;
@@ -12,8 +14,17 @@ export type AdapterResult = { ok: boolean; status: string; detail?: string };
 export const WIDGET_DAILY_LIMIT = 200;
 export const AI_DISCLOSURE = "You are chatting with an AI assistant (cbot). A human can take over anytime — type 'human'.";
 export type WidgetMessage = { seq: number; visitorId: string; from: "visitor" | "ai"; text: string; at: number; source?: string; sequence?: Outbound[] };
-export type WidgetStore = { messages: WidgetMessage[]; counts: Record<string, number>; nextSeq: number };
-export const createWidgetStore = (): WidgetStore => ({ messages: [], counts: {}, nextSeq: 1 });
+export type WidgetLedgerLine = { id: string; type: "ai-reply" | "saved-reply" | "clarify" | "handover"; credits: number; balanceAfter: number; note: string; at: number };
+export type WidgetStore = { messages: WidgetMessage[]; counts: Record<string, number>; nextSeq: number; credits: number; ledger: WidgetLedgerLine[] };
+export const createWidgetStore = (credits = 50): WidgetStore => ({ messages: [], counts: {}, nextSeq: 1, credits, ledger: [] });
+export function widgetDomainAllowed(origin: string | undefined, allowedDomains: string[] = []): boolean {
+  if (!allowedDomains.length) return true; // not configured yet (demo) — owner sets list to enforce
+  if (!origin) return false;
+  let host = origin.toLowerCase();
+  try { host = new URL(origin).host.toLowerCase(); } catch { host = host.replace(/^https?:\/\//, "").split("/")[0]; }
+  return allowedDomains.map((d) => d.toLowerCase().replace(/^https?:\/\//, "").split("/")[0])
+    .some((d) => host === d || host.endsWith(`.${d}`));
+}
 
 /** Day key in Asia/Dhaka so the 200/day limit resets at local midnight. */
 export function dhakaDayKey(now: number): string {
@@ -22,7 +33,11 @@ export function dhakaDayKey(now: number): string {
 
 export function postWidgetMessage(
   store: WidgetStore, visitorId: string, text: string, brain: Brain, now = Date.now(),
-): { store: WidgetStore; reply?: WidgetMessage; error?: string; status: number; remaining: number } {
+  opts: { origin?: string; allowedDomains?: string[] } = {},
+): { store: WidgetStore; reply?: WidgetMessage; error?: string; status: number; remaining: number; credits?: number } {
+  store = { ...createWidgetStore(), ...store }; // tolerate stores saved before credits existed
+  if (!widgetDomainAllowed(opts.origin, opts.allowedDomains ?? brain.widget?.allowedDomains ?? []))
+    return { store, error: "Widget domain not allowed for this shop.", status: 403, remaining: WIDGET_DAILY_LIMIT, credits: store.credits };
   const clean = text.trim().slice(0, 2000);
   if (!visitorId || !clean) return { store, error: "visitorId and message required.", status: 400, remaining: WIDGET_DAILY_LIMIT };
   const key = `${visitorId}:${dhakaDayKey(now)}`;
@@ -33,8 +48,14 @@ export function postWidgetMessage(
   const a = /\bhuman\b|মানুষ/.test(clean.toLowerCase())
     ? { text: "Handover requested — a human agent will reply here. (Demo: no human is connected yet.)", source: "handover" }
     : answer(clean, brain);
+  const charge = a.source === "saved-reply" || a.source === "clarify" ? 0 : 1;
+  if (charge > 0 && store.credits < charge)
+    return { store, error: "No credits left (demo) — assistant cannot reply, no charge.", status: 402, remaining: WIDGET_DAILY_LIMIT - used, credits: store.credits };
   const firstForVisitor = !store.messages.some((m) => m.visitorId === visitorId);
-  const sequence = firstForVisitor ? resolveWelcome(seedWelcome, brain) : undefined;
+  const matched = findProduct(clean, brain);
+  const cards: Outbound[] = matched && a.source === "mock-ai"
+    ? [{ kind: "cards", cards: [productCard(matched, opts.origin)], free: true, source: "product-card" }] : [];
+  const sequence = [...(firstForVisitor ? resolveWelcome(seedWelcome, brain, opts.origin) : []), ...cards];
   const welcomeText = sequence?.map((o) => o.kind === "cards"
     ? o.cards.map((c) => `${c.title} — ${c.subtitle}`).join("\n")
     : o.kind === "media" ? (o.caption ?? o.url) : o.text).join("\n");
@@ -42,12 +63,15 @@ export function postWidgetMessage(
     seq: store.nextSeq + 1, visitorId, from: "ai", at: now, source: a.source, sequence,
     text: firstForVisitor ? `${AI_DISCLOSURE}\n${welcomeText}` + (a.source === "saved-reply" ? "" : `\n${a.text}`) : a.text,
   };
+  const credits = store.credits - charge;
   const next: WidgetStore = {
     messages: [...store.messages, visitorMsg, reply].slice(-2000),
     counts: { ...store.counts, [key]: used + 1 },
-    nextSeq: store.nextSeq + 2,
+    nextSeq: store.nextSeq + 2, credits,
+    ledger: [{ id: id("wl"), type: a.source === "saved-reply" ? "saved-reply" : a.source === "clarify" ? "clarify" : a.source === "handover" ? "handover" : "ai-reply",
+      credits: charge, balanceAfter: credits, note: `Widget reply (${a.source})`, at: now } as WidgetLedgerLine, ...store.ledger].slice(0, 200),
   };
-  return { store: next, reply, status: 200, remaining: WIDGET_DAILY_LIMIT - used - 1 };
+  return { store: next, reply, status: 200, remaining: WIDGET_DAILY_LIMIT - used - 1, credits };
 }
 
 /** Cursor polling: only messages after `after` seq for this visitor. */
@@ -66,50 +90,83 @@ export const widgetEmbedSnippet = (origin = "https://your-domain.example") =>
   `<script src="${origin}/cbot-widget.js" data-shop="demo" async></script>`;
 
 // ---------- Shop website (demo, COD, payment gated) ----------
-export type CartItem = { productId: string; qty: number };
-export function addToCart(cart: CartItem[], productId: string, qty: number, brain: Brain): { cart: CartItem[]; error?: string } {
-  const p = brain.products.find((x) => x.id === productId);
+export type CartItem = { productId: string; qty: number; variant?: string };
+export function addToCart(cart: CartItem[], productId: string, qty: number, brain: Brain, variant?: string): { cart: CartItem[]; error?: string } {
+  const p = brain.products.find((x) => x.id === productId && isLive(x));
   if (!p) return { cart, error: "Product not in catalog." };
+  if (brain.shop && !brain.shop.open) return { cart, error: "Shop is closed right now." };
   if (p.stock <= 0) return { cart, error: `${p.name} is out of stock.` };
-  const existing = cart.find((i) => i.productId === productId)?.qty ?? 0;
-  const nextQty = Math.min(p.stock, existing + Math.max(1, qty));
-  const next = cart.filter((i) => i.productId !== productId);
-  if (nextQty > 0) next.push({ productId, qty: nextQty });
-  return { cart: next, error: nextQty < existing + qty ? `Only ${p.stock} in stock — cart capped.` : undefined };
+  let cap = p.stock; let label: string | undefined;
+  if (p.variants.length) {
+    const v = p.variants.find((x) => x.label.toLowerCase() === String(variant ?? "").trim().toLowerCase());
+    if (!v) return { cart, error: `Size/option choose korun: ${p.variants.map((x) => x.label).join(", ")}.` };
+    cap = Math.min(p.stock, v.stock); label = v.label;
+  }
+  if (cap <= 0) return { cart, error: `${p.name}${label ? ` (${label})` : ""} is out of stock.` };
+  const same = (i: CartItem) => i.productId === productId && (i.variant ?? "") === (label ?? "");
+  const existing = cart.find(same)?.qty ?? 0;
+  const nextQty = Math.min(cap, existing + Math.max(1, qty));
+  const next = cart.filter((i) => !same(i));
+  if (nextQty > 0) next.push({ productId, qty: nextQty, variant: label });
+  return { cart: next, error: nextQty < existing + qty ? `Only ${cap} in stock — cart capped.` : undefined };
 }
-export function cartTotals(cart: CartItem[], brain: Brain, zoneQuery: string, requestedDiscount = 0) {
+export function cartTotals(cart: CartItem[], brain: Brain, zoneQuery: string, requestedDiscount = 0, offerCode?: string) {
   const lines = cart.flatMap((i) => {
     const p = brain.products.find((x) => x.id === i.productId);
-    return p ? [{ product: p, qty: i.qty, lineTotal: p.priceBdt * i.qty }] : [];
+    return p ? [{ product: p, qty: i.qty, variant: i.variant, lineTotal: p.priceBdt * i.qty }] : [];
   });
   const subtotal = lines.reduce((s, l) => s + l.lineTotal, 0);
   const rule = findDelivery(zoneQuery, brain);
   const delivery = !lines.length ? 0 : rule ? (rule.freeAboveBdt !== null && subtotal >= rule.freeAboveBdt ? 0 : rule.chargeBdt) : null;
-  const { cap, discount } = cappedDiscount(requestedDiscount, brain);
+  const firstCode = lines[0]?.product.sku;
+  const { cap, discount, reason } = cappedDiscount(requestedDiscount, brain, { offerCode, productCode: firstCode });
   const appliedDiscount = Math.min(discount, subtotal);
   return {
-    lines, subtotal, delivery, zone: rule?.zone ?? null, discount: appliedDiscount, discountCap: cap,
+    lines, subtotal, delivery, zone: rule?.zone ?? null, discount: appliedDiscount, discountCap: cap, discountReason: reason,
     total: delivery === null ? null : subtotal + delivery - appliedDiscount,
   };
 }
 const BD_PHONE = /^(?:\+?880|0)1[3-9]\d{8}$/;
 export function checkoutCod(
   cart: CartItem[], brain: Brain,
-  customer: { name: string; phone: string; address: string; zone: string },
-  now = Date.now(),
-): { order?: { id: string; totalBdt: number; status: string; payment: string; demo: true }; error?: string } {
+  customer: { name: string; phone: string; address: string; zone?: string; offerCode?: string; discountReq?: number },
+  now = Date.now(), store: OrderStore = orderStore(),
+): { order?: { id: string; totalBdt: number; status: string; payment: string; demo: true; statusPath?: string; trackingPath?: string; fakeScore?: unknown }; error?: string } {
   if (!cart.length) return { error: "Cart is empty." };
+  if (brain.shop && !brain.shop.open) return { error: "Shop is closed right now — order neya hocche na." };
   if (!customer.name.trim() || !customer.address.trim()) return { error: "Name and address required for COD." };
   if (!BD_PHONE.test(customer.phone.replace(/[\s-]/g, ""))) return { error: "Enter a valid Bangladeshi mobile number (01XXXXXXXXX)." };
-  const t = cartTotals(cart, brain, customer.zone);
-  if (t.total === null) return { error: "Choose a delivery zone (Dhaka / outside Dhaka) — total is never guessed." };
+  const t = cartTotals(cart, brain, customer.zone ?? "", customer.discountReq ?? 0, customer.offerCode);
+  if (customer.offerCode && t.discountReason === "offer-code-invalid") return { error: "Offer code valid na." };
+  if (customer.offerCode && t.discountReason === "special-offer-product-not-allowed") return { error: "Ei special offer cart er product er jonno na." };
+  // Persist as Pending Website order: tracking link + team queue + stock + fake-order score.
+  const r = createPublicOrder(store, brain, {
+    productId: cart[0].productId, items: cart.map((i) => ({ productId: i.productId, variant: i.variant, qty: i.qty })),
+    zone: customer.zone, name: customer.name, phone: customer.phone, address: customer.address,
+    discountReq: customer.discountReq ?? 0, offerCode: customer.offerCode, source: "Website",
+  }, now);
+  if (r.error || !r.order) return { error: r.error ?? "Checkout failed." };
   return {
     order: {
-      id: `SHOP-${new Date(now).toISOString().slice(0, 10).replace(/-/g, "")}-${id("")}`,
-      totalBdt: t.total, status: "pending-confirmation (demo)",
+      id: r.order.id, totalBdt: r.order.total, status: "Pending Website",
       payment: "Cash on Delivery — online payment not connected (bKash gated, Phase 5)", demo: true,
+      statusPath: r.statusPath, trackingPath: r.statusPath, fakeScore: r.order.fakeScore,
     },
   };
+}
+/** Abandoned-cart / stock-notify capture (demo store on brain; no message sent). */
+export function captureLead(brain: Brain, input: { kind: LeadCapture["kind"]; phone: string; productId?: string; cart?: CartItem[] }, now = Date.now()) {
+  const phone = input.phone.replace(/[\s-]/g, "");
+  if (!BD_PHONE.test(phone)) return { brain, error: "Enter a valid Bangladeshi mobile number (01XXXXXXXXX)." };
+  if (input.kind === "stock-notify" && !brain.products.some((p) => p.id === input.productId))
+    return { brain, error: "Product not in catalog." };
+  if (input.kind === "abandoned-cart" && !input.cart?.length) return { brain, error: "Cart is empty." };
+  const leads = brain.leads ?? [];
+  if (leads.some((l) => l.kind === input.kind && l.phone === phone && l.productId === input.productId))
+    return { brain, lead: leads.find((l) => l.kind === input.kind && l.phone === phone), duplicate: true };
+  const lead: LeadCapture = { id: id("lead-"), kind: input.kind, phone, productId: input.productId,
+    cart: input.cart?.map((i) => ({ productId: i.productId, variant: i.variant, qty: i.qty })), at: now, status: "captured-demo" };
+  return { brain: { ...brain, leads: [lead, ...leads].slice(0, 1000) }, lead };
 }
 export const shopSummary = (t: ReturnType<typeof cartTotals>) =>
   t.total === null ? `Subtotal ${bdt(t.subtotal)} — choose delivery zone for total.` :

@@ -1,4 +1,5 @@
 import Shell from "@/components/Shell";
+import { ChannelSettingsPanel } from "@/components/OpsPage";
 import { defaultCommentRules, getMetaConfig, metaHealth } from "@/lib/meta";
 
 export const dynamic = "force-dynamic";
@@ -37,6 +38,7 @@ export default function Page() {
         <p className="mt-3 text-sm text-muted">24h rule enforced in code: standard replies outside Meta&apos;s 24-hour window are blocked as <code>window_expired</code>.</p>
       </article>
     </section>
+    <ChannelSettingsPanel pageId={getMetaConfig().pageId ?? ""} />
     <section id="comments" className="mt-4 rounded-3xl border border-line bg-card p-6">
       <h2 className="text-xl font-bold">Facebook comments automation (gated)</h2>
       <p className="mt-2 text-sm leading-6 text-muted">Logic is built and tested; actions run only with a Page token. Keyword comments ({defaultCommentRules.keywordPrivate.join(", ")}) get a private reply, spam words get hidden, others get a public auto-reply with AI disclosure.</p>

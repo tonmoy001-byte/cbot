@@ -4,6 +4,8 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { seedBrain } from "./catalog";
 import { seedGrowth } from "./growth";
+import { canCall, completeCallTask, createCallTask, type CallOutcome, type CallTask } from "./gaps";
+import { captureStockNotify, cogsBdt, stockValueAtCost, type StockNotify } from "./complete";
 
 export const API_RATE_LIMIT = 300; // requests / minute / key
 export const API_VERSION = "v1";
@@ -50,6 +52,7 @@ export type PlatformStore = {
   team: TeamMember[];
   calls: CallLog[];
   suppliers: Supplier[]; purchases: Purchase[]; expenses: Expense[]; places: string[]; stockLevels: StockLevel[];
+  callTasks: CallTask[]; stockNotifies: StockNotify[];
 };
 
 export function createPlatformStore(now = Date.now()): PlatformStore {
@@ -76,6 +79,7 @@ export function createPlatformStore(now = Date.now()): PlatformStore {
     suppliers: [{ id: "sup1", name: "Demo Supplier Dhaka", phone: "01700000010" }],
     purchases: [], expenses: [{ id: "exp1", label: "Demo packaging", amountBdt: 300, at: now - 86400_000 }],
     places: ["Main shop", "Warehouse"],
+    callTasks: [], stockNotifies: [],
     stockLevels: seedBrain.products.flatMap((p) => [
       { productId: p.id, place: "Main shop", qty: p.stock, reorderAt: 5 },
       { productId: p.id, place: "Warehouse", qty: 0, reorderAt: 0 },
@@ -287,6 +291,40 @@ export function handleApi(store: PlatformStore, method: string, segments: string
     });
   }
 
+  if (resource === "inventory") {
+    if (method === "GET" && !resourceId) return done(200, inventorySummary(store));
+    if (method === "POST" && resourceId === "purchases") return idempotent(() => {
+      const r = addPurchase(store, { supplierId: str(body.supplierId, 60), productId: str(body.productId, 60),
+        qty: Number(body.qty), unitCostBdt: Number(body.unitCostBdt), place: str(body.place, 60) }, now);
+      return "error" in r && r.error ? err(400, r.error) : done(201, r);
+    });
+    if (method === "POST" && resourceId === "transfer") {
+      const r = transferStock(store, str(body.productId, 60), str(body.from, 60), str(body.to, 60), Math.floor(Number(body.qty)));
+      if ("error" in r && r.error) return err(400, r.error);
+      audit(store, auth.key.id, "inventory.transfer", str(body.productId, 60), `${str(body.from,60)}→${str(body.to,60)} x${Math.floor(Number(body.qty))}`, now);
+      return done(200, r);
+    }
+    if (method === "POST" && resourceId === "stock-notify") {
+      const r = captureStockNotify(store.stockNotifies, { productId: str(body.productId, 60), phone: str(body.phone, 20) }, now);
+      if (!r.ok) return err(400, r.error ?? "invalid stock-notify");
+      store.stockNotifies = r.list;
+      return done(201, { captured: true, deduped: r.deduped, note: "Notify capture only; sending is gated." });
+    }
+  }
+  if (resource === "call-tasks") {
+    if (method === "GET" && !resourceId) return done(200, paginate(store.callTasks, query));
+    if (method === "POST" && !resourceId) return idempotent(() => {
+      const r = createCallTaskInStore(store, { customer: str(body.customer, 120), phone: str(body.phone, 20),
+        reason: (["order-confirm","callback","follow-up"].includes(str(body.reason,20)) ? str(body.reason,20) : "follow-up") as CallTask["reason"],
+        assignedTo: str(body.assignedTo, 60) || undefined }, now);
+      return r.ok ? done(201, r) : err(400, r.error ?? "invalid call task");
+    });
+    if (method === "POST" && resourceId && action === "outcome") {
+      const r = recordCallOutcome(store, resourceId, str(body.outcome, 30) as CallOutcome, str(body.note, 300), now);
+      return r.ok ? done(200, r) : err(400, r.error ?? "outcome failed");
+    }
+  }
+
   return err(404, "Unknown /api/v1 route. See /api/v1/openapi.json.");
 }
 
@@ -413,25 +451,57 @@ export function toggleOnDuty(store: PlatformStore, memberId: string, now = Date.
 }
 export const onDutyAgents = (store: PlatformStore, group?: string) =>
   store.team.filter((m) => m.onDuty && m.role !== "viewer" && (!group || m.group === group));
+/** Unified telephony env: TELEPHONY_* (legacy CALL_* read as deprecated fallback). */
 export function callConfig(env: Record<string, string | undefined> = process.env) {
+  const apiKey = env.TELEPHONY_API_KEY || env.CALL_PROVIDER_API_KEY;
+  const fromNumber = env.TELEPHONY_FROM_NUMBER || env.CALL_FROM_NUMBER;
   return {
-    configured: Boolean(env.CALL_PROVIDER_API_KEY && env.CALL_FROM_NUMBER),
-    provider: env.CALL_PROVIDER_NAME ?? null,
+    configured: Boolean(apiKey && fromNumber),
+    provider: env.TELEPHONY_PROVIDER || env.CALL_PROVIDER_NAME || null,
+    fromNumber: fromNumber ?? null,
+    apiUrl: env.TELEPHONY_API_URL || env.CALL_PROVIDER_API_URL || null,
+    envNames: ["TELEPHONY_PROVIDER", "TELEPHONY_API_KEY", "TELEPHONY_FROM_NUMBER"],
   };
 }
+export function createCallTaskInStore(store: PlatformStore,
+  input: Parameters<typeof createCallTask>[0], now = Date.now()) {
+  const r = createCallTask(input, now);
+  if (!r.ok) return r;
+  store.callTasks = [r.task, ...store.callTasks];
+  audit(store, "demo-owner", "call_task.created", r.task.id, `${r.task.reason} ${r.task.phone}`, now);
+  return r;
+}
+/** Record a call outcome on the task + call log (no provider call is faked). */
+export function recordCallOutcome(store: PlatformStore, taskId: string, outcome: CallOutcome,
+  note = "", now = Date.now()) {
+  const r = completeCallTask(store.callTasks, taskId, outcome, { note, now });
+  if (!r.ok) return r;
+  store.callTasks = r.tasks;
+  const log: CallLog = { id: id("CALL-"), from: r.task.phone,
+    status: outcome === "answered" || outcome === "order-confirmed" ? "demo-answered" : "demo-missed",
+    note: `Outcome recorded: ${outcome}${note ? ` — ${note.slice(0, 160)}` : ""}`, at: now };
+  store.calls = [log, ...store.calls];
+  audit(store, "demo-owner", "call.outcome", taskId, outcome, now);
+  return { ...r, log };
+}
 export async function startCall(store: PlatformStore, to: string, env: Record<string, string | undefined> = process.env,
-  fetchFn: FetchFn = fetch as unknown as FetchFn, now = Date.now()) {
+  fetchFn: FetchFn = fetch as unknown as FetchFn, now = Date.now(),
+  actor?: { id?: string; role: string; onDuty: boolean }) {
   if (!bdPhone(to)) return { error: "Valid BD mobile required.", status: 400 as const };
+  // canCall + on-duty guard: explicit actor, else first eligible on-duty member.
+  const caller = actor ?? store.team.find((m) => canCall(m.role, m.onDuty));
+  if (!caller || !canCall(caller.role, caller.onDuty))
+    return { error: "Caller must be on duty with a calling role (owner/admin/caller/agent). No call placed.", status: 403 as const };
   const cfg = callConfig(env);
   if (!cfg.configured) {
-    const log: CallLog = { id: id("CALL-"), from: to, status: "blocked-not-connected", note: "Call provider not connected — no call placed. Set CALL_PROVIDER_API_KEY + CALL_FROM_NUMBER (owner-only).", at: now };
+    const log: CallLog = { id: id("CALL-"), from: to, status: "blocked-not-connected", note: "Telephony not connected — no call placed. Set TELEPHONY_PROVIDER + TELEPHONY_API_KEY + TELEPHONY_FROM_NUMBER (owner-only).", at: now };
     store.calls = [log, ...store.calls];
     return { call: log, status: 503 as const, error: "not_configured" };
   }
-  const res = await fetchFn(env.CALL_PROVIDER_API_URL ?? "https://api.example.invalid/calls", {
+  const res = await fetchFn(cfg.apiUrl ?? "https://api.example.invalid/calls", {
     method: "POST",
-    headers: { "Content-Type": "application/json", Authorization: `Bearer ${env.CALL_PROVIDER_API_KEY}` },
-    body: JSON.stringify({ from: env.CALL_FROM_NUMBER, to }),
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${env.TELEPHONY_API_KEY || env.CALL_PROVIDER_API_KEY}` },
+    body: JSON.stringify({ from: cfg.fromNumber, to }),
   });
   const log: CallLog = { id: id("CALL-"), from: to, status: res.ok ? "demo-ringing" : "demo-missed", note: `Provider responded ${res.status}.`, at: now };
   store.calls = [log, ...store.calls];
@@ -467,17 +537,32 @@ export function inventorySummary(store: PlatformStore) {
   const revenueBdt = store.orders.filter((o) => o.status !== "cancelled").reduce((a, o) => a + o.totalBdt, 0);
   const purchaseCostBdt = store.purchases.reduce((a, p) => a + p.totalBdt, 0);
   const expenseBdt = store.expenses.reduce((a, e) => a + e.amountBdt, 0);
-  const stockValueBdt = store.stockLevels.reduce((a, s) => {
+  const stockValueAtPriceBdt = store.stockLevels.reduce((a, s) => {
     const p = store.products.find((x) => x.id === s.productId);
     return a + (p ? p.priceBdt * s.qty : 0);
   }, 0);
+  // Weighted-average unit cost from purchases; unknown cost is flagged, never invented.
+  const costAgg = new Map<string, { qty: number; total: number }>();
+  for (const pu of store.purchases) { const a = costAgg.get(pu.productId) ?? { qty: 0, total: 0 };
+    a.qty += pu.qty; a.total += pu.totalBdt; costAgg.set(pu.productId, a); }
+  const unitCostByProduct: Record<string, number | undefined> = Object.fromEntries(
+    [...costAgg].map(([pid, a]) => [pid, a.qty ? Math.round(a.total / a.qty) : undefined]));
+  const atCost = stockValueAtCost(store.stockLevels, unitCostByProduct);
+  const stockValueBdt = atCost.valueBdt;
+  const soldLines = store.orders.filter((o) => o.status !== "cancelled").flatMap((o) =>
+    Array.isArray(o.items) ? (o.items as { sku?: string; productId?: string; qty?: number }[]).map((it) => ({
+      productId: it.productId ?? store.products.find((p) => p.sku === it.sku)?.id ?? "", qty: Number(it.qty ?? 0) })) : []);
+  const cogs = cogsBdt(soldLines, unitCostByProduct);
   const lowStock = store.stockLevels.filter((s) => s.reorderAt > 0 && s.qty <= s.reorderAt);
   return {
     revenueBdt, purchaseCostBdt, expenseBdt,
     grossProfitBdt: revenueBdt - purchaseCostBdt,
     netDemoBdt: revenueBdt - purchaseCostBdt - expenseBdt,
-    stockValueBdt, lowStock, demo: true,
-    note: "Demo maths on demo data. COGS is purchase cost, not per-order cost, until DB phase.",
+    stockValueBdt, stockValueAtPriceBdt, stockCostedQty: atCost.costedQty, stockUncostedQty: atCost.uncostedQty,
+    cogsBdt: cogs.cogsBdt, cogsComplete: cogs.complete, cogsUncostedQty: cogs.uncostedQty,
+    grossByCogsBdt: revenueBdt - cogs.cogsBdt,
+    lowStock, demo: true,
+    note: "Stock value is at weighted-average purchase cost; products with no purchase record are uncosted (flagged), never priced as cost. COGS uses the same unit costs.",
   };
 }
 
@@ -507,6 +592,15 @@ export const openApiSpec = {
       get: { summary: "List leads", responses: { "200": { description: "OK" } } },
       post: { summary: "Create lead", responses: { "201": { description: "Created" } } },
     },
+    "/inventory": { get: { summary: "Inventory summary (stock at cost, COGS)", responses: { "200": { description: "OK" } } } },
+    "/inventory/purchases": { post: { summary: "Record purchase (updates stock)", responses: { "201": { description: "Created" } } } },
+    "/inventory/transfer": { post: { summary: "Transfer stock between places", responses: { "200": { description: "OK" } } } },
+    "/inventory/stock-notify": { post: { summary: "Capture back-in-stock notify", responses: { "201": { description: "Created" } } } },
+    "/call-tasks": {
+      get: { summary: "List call tasks", responses: { "200": { description: "OK" } } },
+      post: { summary: "Create call task", responses: { "201": { description: "Created" } } },
+    },
+    "/call-tasks/{id}/outcome": { post: { summary: "Record call outcome", responses: { "200": { description: "OK" } } } },
     "/bookings": {
       get: { summary: "List bookings (pending, human-confirmed)", responses: { "200": { description: "OK" } } },
       post: { summary: "Create booking", responses: { "201": { description: "Created" } } },

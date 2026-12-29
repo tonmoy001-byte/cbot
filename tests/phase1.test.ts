@@ -25,9 +25,10 @@ test("out-of-stock size honest, in-stock size shown", () => {
   assert.match(answer("T-shirt M size ache?", seedBrain).text, /stock 12/);
 });
 test("fake discount above cap is capped in code", () => {
-  assert.equal(cappedDiscount(500, seedBrain).discount, 100);
-  assert.match(answer("earbuds 500 taka discount total dhaka", seedBrain).text, /max cap ৳100/);
-  assert.match(answer("earbuds 500 taka discount total dhaka", seedBrain).text, /Total ৳1,410/);
+  assert.equal(cappedDiscount(500, seedBrain, { offerCode: "WELCOME", productCode: "DEMO-001" }).discount, 100);
+  assert.equal(cappedDiscount(500, seedBrain).discount, 0); // public discount needs offer code
+  assert.match(answer("earbuds 500 taka discount WELCOME total dhaka", seedBrain).text, /max cap ৳100/);
+  assert.match(answer("earbuds 500 taka discount WELCOME total dhaka", seedBrain).text, /Total ৳1,410/);
 });
 test("delivery total maths + free above threshold", () => {
   assert.equal(quote(seedBrain.products[0], 1, seedBrain.delivery[0], 0, seedBrain).total, 1510);

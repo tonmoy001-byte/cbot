@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { seedBrain } from "../src/lib/catalog";
 import { applyPayload, createOrder, flushBatch, newCustomerConversation, receiveMessage, seedEngine } from "../src/lib/conversation";
 import { MetaChannelAdapter, getMetaConfig } from "../src/lib/meta";
-import { createPublicOrder, getPublicOrder, type PublicOrder } from "../src/lib/orders";
+import { createPublicOrder, getPublicOrder, newOrderStore } from "../src/lib/orders";
 import { normalizeWelcome, parsePayload, productCard, resolveWelcome, seedWelcome, slashMatches } from "../src/lib/sequence";
 import { postWidgetMessage, createWidgetStore } from "../src/lib/surfaces";
 
@@ -42,8 +42,11 @@ test("first message welcome once per customer, free ledger, no repeat, product c
 
 test("product card buttons Order/Details/order page; payloads category/details/order grounded", () => {
   const card = productCard(seedBrain.products[0], "https://cbot-ivory.vercel.app");
-  assert.deepEqual(card.buttons.map((b) => b.title), ["Order korun", "Details", "Order page"]);
-  assert.equal(card.buttons[2].url, "https://cbot-ivory.vercel.app/order/p1");
+  assert.deepEqual(card.buttons.map((b) => b.title), ["Order korun", "Details"]);
+  assert.equal(card.buttons[0].url, "https://cbot-ivory.vercel.app/order/p1");
+  assert.equal(card.buttons[1].url, "https://cbot-ivory.vercel.app/landing/wireless-earbuds");
+  const noOrigin = productCard(seedBrain.products[0]);
+  assert.deepEqual(noOrigin.buttons.map((b) => b.payload), ["CBOT_ORDER:p1", "CBOT_DETAILS:p1"]);
   assert.deepEqual(parsePayload("CBOT_CATEGORY:Audio"), { action: "category", value: "Audio" });
   let s = seedEngine();
   s = applyPayload(s, seedBrain, "c1", "CBOT_CATEGORY:Audio", Date.now(), "https://cbot-ivory.vercel.app");
@@ -74,16 +77,16 @@ test("Graph generic template carousel + quick replies + media payload shapes, no
 });
 
 test("public order page backend: pending COD, totals in code, status token hash gate, receipt card in chat", () => {
-  const store = new Map<string, PublicOrder>();
-  const r = createPublicOrder(store, seedBrain, { productId: "p1", qty: 1, zone: "Dhaka",
+  const store = newOrderStore();
+  const r = createPublicOrder(store, seedBrain, { productId: "p1", variant: "Black", qty: 1, zone: "Dhaka",
     name: "Demo", phone: "01712345678", address: "Dhaka" });
   assert.equal(r.order?.status, "pending");
   assert.equal(r.order?.total, 1510);
   assert.ok(r.statusPath?.startsWith("/order/status/"));
   assert.equal(getPublicOrder(store, r.order!.id, r.token!)?.total, 1510);
   assert.equal(getPublicOrder(store, r.order!.id, "wrong-token"), null);
-  assert.equal(createPublicOrder(store, seedBrain, { productId: "p2", zone: "Dhaka",
-    name: "Demo", phone: "01712345678", address: "Dhaka" }).error?.includes("Stock 0"), true);
+  assert.equal(createPublicOrder(store, seedBrain, { productId: "p2", variant: "20W", zone: "Dhaka",
+    name: "Demo", phone: "01712345678", address: "Dhaka" }).error?.includes("stock 0"), true);
   const chat = createOrder(seedEngine(), seedBrain, { conversationId: "c1", productId: "p1", qty: 1,
     zone: "Dhaka", discountReq: 0, name: "Demo", phone: "01712345678", address: "Dhaka" });
   assert.equal(chat.state.conversations[0].messages.at(-1)?.outbound?.kind, "cards");

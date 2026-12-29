@@ -3,6 +3,8 @@ import { seedBrain, type Brain } from "./catalog";
 import { applyPayload, flushBatch, outboundText, receiveMessage, seedEngine, type EngineState } from "./conversation";
 import type { Outbound } from "./sequence";
 import { downloadAttachment, processPhoto, processVoice, type MediaAdapters, type MediaConfig } from "./media";
+import { commentAction, commentLeadRecord, type PostCommentRule, type PostRuleStore } from "./gaps";
+import { defaultChannel, getChannelSettings, type ChannelSettings, type ChannelStore } from "./complete";
 
 /**
  * Phase 3 — Meta Messenger channel code, credential-gated, fail-closed.
@@ -144,6 +146,8 @@ export interface ChannelAdapter {
   replyToComment(commentId: string, text: string): Promise<SendResult>;
   hideComment(commentId: string): Promise<SendResult>;
   privateReply(commentId: string, text: string): Promise<SendResult>;
+  deleteComment?(commentId: string): Promise<SendResult>;
+  blockCommenter?(senderId: string): Promise<SendResult>;
 }
 
 type FetchFn = (url: string, init: { method: string; headers: Record<string, string>; body: string }) => Promise<{ ok: boolean; status: number; json: () => Promise<unknown> }>;
@@ -151,11 +155,11 @@ type FetchFn = (url: string, init: { method: string; headers: Record<string, str
 /** Graph API adapter. No PAGE_ACCESS_TOKEN => not_configured, never a fake send. */
 export class MetaChannelAdapter implements ChannelAdapter {
   constructor(private config: MetaConfig, private fetchFn: FetchFn = fetch as unknown as FetchFn) {}
-  private async graph(path: string, body: unknown): Promise<SendResult> {
+  private async graph(path: string, body: unknown, method = "POST"): Promise<SendResult> {
     if (!this.config.pageAccessToken) return { ok: false, error: "not_configured", detail: "PAGE_ACCESS_TOKEN not set" };
     try {
       const res = await this.fetchFn(`https://graph.facebook.com/${this.config.graphVersion}/${path}`, {
-        method: "POST",
+        method,
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${this.config.pageAccessToken}` },
         body: JSON.stringify(body),
       });
@@ -210,6 +214,8 @@ export class MetaChannelAdapter implements ChannelAdapter {
   replyToComment(commentId: string, text: string) { return this.graph(`${commentId}/comments`, { message: text }); }
   hideComment(commentId: string) { return this.graph(commentId, { is_hidden: true }); }
   privateReply(commentId: string, text: string) { return this.graph(`${commentId}/private_replies`, { message: text }); }
+  deleteComment(commentId: string) { return this.graph(commentId, {}, "DELETE"); }
+  blockCommenter(senderId: string) { return this.config.pageId ? this.graph(`${this.config.pageId}/blocked`, { psid: senderId }) : Promise.resolve({ ok: false, error: "not_configured" as const, detail: "PAGE_ID not set" }); }
 }
 
 export type CommentRules = { keywordPrivate: string[]; hideWords: string[]; autoReplyText: string; privateText: string };
@@ -232,29 +238,55 @@ export function commentDecision(text: string, rules: CommentRules = defaultComme
  * tests pass flushNow. Reply text comes from the grounded engine; sending
  * goes through the adapter (not_configured without a token).
  */
+export type LeadRecord = ReturnType<typeof commentLeadRecord>;
 export type HandlerDeps = {
   engine: EngineState; brain?: Brain; adapter: ChannelAdapter; dedupe: Dedupe;
-  commentRules?: CommentRules; now?: number; flushNow?: boolean; origin?: string;
+  commentRules?: CommentRules; postCommentRules?: Record<string, PostCommentRule> | PostRuleStore;
+  /** Per-page settings (single page or store) + expected page guard. */
+  channel?: ChannelSettings; channelStore?: ChannelStore; expectedPageId?: string;
+  /** Called when a sales lead is captured (comments/messenger, if enabled). */
+  onLead?: (lead: LeadRecord) => void;
+  now?: number; flushNow?: boolean; origin?: string;
   media?: { adapters: MediaAdapters; pricing: Pick<MediaConfig, "photoCredits" | "voiceCredits" | "matchThreshold"> };
 };
-export type HandlerResult = { engine: EngineState; action: string; send?: SendResult; conversationId?: string };
+export type HandlerResult = { engine: EngineState; action: string; send?: SendResult; conversationId?: string; lead?: LeadRecord; channel?: ChannelSettings };
 
 export async function handleMetaEvent(ev: MetaEvent, deps: HandlerDeps): Promise<HandlerResult> {
   const now = deps.now ?? Date.now();
   const brain = deps.brain ?? seedBrain;
-  if (ev.isEcho) return { engine: deps.engine, action: "ignored_echo" };
+  // Wrong-page guard: an event for another Page is never processed here.
+  const expected = deps.expectedPageId ?? deps.channel?.pageId;
+  if (expected && ev.pageId && ev.pageId !== expected)
+    return { engine: deps.engine, action: "rejected_wrong_page" };
+  const channel: ChannelSettings = deps.channel
+    ?? (deps.channelStore && ev.pageId ? getChannelSettings(deps.channelStore, ev.pageId)
+      : defaultChannel(ev.pageId ?? expected ?? ""));
+  if (ev.isEcho) return { engine: deps.engine, action: "ignored_echo", channel };
   if (deps.dedupe.check(ev.providerMessageId)) return { engine: deps.engine, action: "duplicate_ignored" };
 
   if (ev.kind === "comment") {
-    if (ev.verb && ev.verb !== "add") return { engine: deps.engine, action: "comment_ignored_verb" };
-    const decision = commentDecision(ev.commentText ?? "", deps.commentRules);
+    if (!channel.comments) return { engine: deps.engine, action: "comment_off_channel", channel };
+    if (ev.verb && ev.verb !== "add") return { engine: deps.engine, action: "comment_ignored_verb", channel };
     const rules = deps.commentRules ?? defaultCommentRules;
+    const post = ev.postId ? deps.postCommentRules?.[ev.postId] : undefined;
+    const { action: decision, leadIntent } = commentAction(ev.commentText ?? "", rules, post);
+    if (decision === "off") return { engine: deps.engine, action: "comment_off_per_post" };
     if (!ev.commentId) return { engine: deps.engine, action: "comment_no_id" };
+    const gated = { ok: false, error: "not_configured" as const, detail: "adapter action not configured" };
     const send = decision === "hide" ? await deps.adapter.hideComment(ev.commentId)
+      : decision === "delete" ? await (deps.adapter.deleteComment?.(ev.commentId) ?? gated)
+      : decision === "block" ? await (ev.senderId ? deps.adapter.blockCommenter?.(ev.senderId) ?? gated : gated)
       : decision === "private-reply" ? await deps.adapter.privateReply(ev.commentId, rules.privateText)
       : await deps.adapter.replyToComment(ev.commentId, rules.autoReplyText);
-    return { engine: deps.engine, action: `comment_${decision}`, send };
+    let lead: LeadRecord | undefined;
+    if (leadIntent && decision === "private-reply" && channel.salesLeads) {
+      lead = commentLeadRecord({ pageId: ev.pageId, postId: ev.postId, commentId: ev.commentId,
+        senderId: ev.senderId, text: ev.commentText ?? "" }, now);
+      deps.onLead?.(lead);
+    }
+    return { engine: deps.engine, action: `comment_${decision}${leadIntent ? "_lead" : ""}`, send, lead, channel };
   }
+  if (!channel.messenger) return { engine: deps.engine, action: "ignored_messenger_off", channel };
 
   const psid = ev.senderId ?? "unknown";
   const convId = `meta-${psid}`;
@@ -314,7 +346,17 @@ export async function handleMetaEvent(ev: MetaEvent, deps: HandlerDeps): Promise
     ev.text ?? (ev.attachments.length ? `[${ev.attachments.map((a) => a.type).join(", ")} attachment — unsupported type, human will check]` : "");
   if (!text) return { engine, action: "ignored_empty", conversationId: convId };
   engine = receiveMessage(engine, convId, text, now);
-  if (!deps.flushNow) return { engine, action: "batched_15s", conversationId: convId };
+  let lead: LeadRecord | undefined;
+  if (channel.salesLeads && /price|dam|order|দাম|কিনতে/i.test(text)) {
+    lead = commentLeadRecord({ pageId: ev.pageId, senderId: psid, text }, now);
+    deps.onLead?.(lead);
+  }
+  if (!channel.memory) {
+    // Memory OFF: prior turns are dropped; only the pending batch is answered.
+    engine = { ...engine, conversations: engine.conversations.map((c) => c.id === convId
+      ? { ...c, messages: c.messages.filter((m) => c.pendingIds.includes(m.id)) } : c) };
+  }
+  if (!deps.flushNow) return { engine, action: "batched_15s", conversationId: convId, lead, channel };
 
   const before = engine.conversations.find((c) => c.id === convId)?.messages.length ?? 0;
   engine = flushBatch(engine, brain, convId, now, { origin: deps.origin });
@@ -330,10 +372,12 @@ export async function handleMetaEvent(ev: MetaEvent, deps: HandlerDeps): Promise
     if (!send.ok) break;
     if (reply.outbound?.kind === "media") { /* caption handled in adapter */ }
   }
-  return { engine, action: send?.ok ? "replied" : `reply_${send?.error}`, send, conversationId: convId };
+  return { engine, action: send?.ok ? "replied" : `reply_${send?.error}`, send, conversationId: convId, lead, channel };
 }
 
 /** Process-lifetime server store (until DB phase). Explicitly not durable. */
-export const serverStore: { engine: EngineState; dedupe: Dedupe; timers: Map<string, ReturnType<typeof setTimeout>> } = {
+export const serverStore: { engine: EngineState; dedupe: Dedupe; timers: Map<string, ReturnType<typeof setTimeout>>;
+  channelStore: ChannelStore; postRules: PostRuleStore; leads: LeadRecord[] } = {
   engine: seedEngine(), dedupe: new Dedupe(), timers: new Map(),
+  channelStore: {}, postRules: {}, leads: [],
 };

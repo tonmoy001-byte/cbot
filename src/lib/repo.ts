@@ -155,16 +155,9 @@ export async function persistMessengerTurn(input: {
       },
     });
     if ((input.replyCredit ?? 0) > 0) {
-      const account = await db.creditAccount.upsert({
-        where: { workspaceId }, update: { balance: { decrement: input.replyCredit } },
-        create: { workspaceId, balance: 50 - (input.replyCredit ?? 0) },
-      });
-      await db.creditLedger.create({
-        data: {
-          accountId: account.id, type: "REPLY", credits: -(input.replyCredit ?? 0),
-          balanceAfter: account.balance, refId: conversation.id, note: "Messenger AI reply",
-        },
-      });
+      // Non-negative guard: atomic conditional debit, never below zero.
+      await debitWorkspaceCredits(workspaceId, input.replyCredit!, {
+        refId: conversation.id, note: "Messenger AI reply", type: "REPLY" });
     }
   }
   if (input.order) {
@@ -195,3 +188,32 @@ export async function workspaceCounts(workspaceId: string) {
 }
 
 export type { EngineState };
+
+/** Pure guard shared by DB + tests: a debit may never make balance negative. */
+export const canDebit = (balance: number, amount: number) =>
+  Number.isInteger(amount) && amount > 0 && Number.isInteger(balance) && balance >= amount;
+/**
+ * Atomic DB debit: updateMany WHERE balance >= amount, so concurrent
+ * debits cannot race the balance below zero. Ledger row only on success.
+ * No DATABASE_URL => not_configured (demo), nothing debited or faked.
+ */
+export async function debitWorkspaceCredits(workspaceId: string, amount: number,
+  opts: { refId?: string; note?: string; type?: string } = {}) {
+  const db = prisma();
+  if (!db) return { ok: false, error: "not_configured" as const };
+  if (!Number.isInteger(amount) || amount <= 0) return { ok: false, error: "invalid_amount" as const };
+  const account = await db.creditAccount.upsert({
+    where: { workspaceId }, update: {}, create: { workspaceId, balance: 50 } });
+  const res = await db.creditAccount.updateMany({
+    where: { id: account.id, balance: { gte: amount } },
+    data: { balance: { decrement: amount } } });
+  if (res.count === 0) {
+    const fresh = await db.creditAccount.findUnique({ where: { id: account.id } });
+    return { ok: false, error: "insufficient_credits" as const, balance: fresh?.balance ?? 0 };
+  }
+  const after = await db.creditAccount.findUnique({ where: { id: account.id } });
+  await db.creditLedger.create({ data: { accountId: account.id, type: opts.type ?? "REPLY",
+    credits: -amount, balanceAfter: after?.balance ?? 0, refId: opts.refId ?? null,
+    note: opts.note ?? "Credit debit" } });
+  return { ok: true, balance: after?.balance ?? 0, lowBalance: (after?.balance ?? 0) <= 20 };
+}

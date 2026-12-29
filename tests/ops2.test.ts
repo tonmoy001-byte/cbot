@@ -85,7 +85,7 @@ test("courier: bulk selection skips locked, labels, export-handoff lock, CSV", (
   let s2 = addCourierOrder(empty(), { id: "O,1", customer: 'A "B"', phone: "123",
     address: "", zone: "Dhaka", codBdt: 100, courier: "manual" }).state;
   s2 = selectCourierOrders(s2, ["O,1"]).state;
-  assert.equal(courierLabels(s2).problems[0].reason, "bad_phone");
+  assert.equal(courierLabels(s2).problems[0].reason, "status_pending_not_ready"); // export needs Approved/Ready-to-ship first
 });
 
 // ---------------------------------------------------- interest follow-ups

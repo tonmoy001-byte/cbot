@@ -107,7 +107,7 @@ test("handler: message wires into engine, reply attempt not_configured, duplicat
     { field: "feed", value: { item: "comment", verb: "add", comment_id: "c9", message: "order korte chai", from: { id: "u2" } } },
   ] }] })[0];
   const cr = await handleMetaEvent(comment, { engine: r.engine, adapter, dedupe });
-  assert.equal(cr.action, "comment_private-reply");
+  assert.equal(cr.action, "comment_private-reply_lead");
   assert.equal(cr.send?.error, "not_configured");
 });
 

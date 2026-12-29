@@ -38,8 +38,15 @@ export const setupSteps = [
 export const setupProgress = () => setupSteps.filter((s) => s.done).length;
 
 export const navGroups = [
-  { title: "Work", items: [["Overview", "/dashboard", "Phase 0"], ["Inbox", "/dashboard/inbox", "Phase 2"], ["Notifications", "/dashboard/credits", "Phase 2"], ["Comments", "/dashboard/channels#comments", "Phase 3"], ["Orders", "/dashboard/orders", "Phase 2"], ["Analytics", "/dashboard/analytics", "Phase 6"], ["Operations", "/dashboard/operations", "New"]] },
+  { title: "Work", items: [["Overview", "/dashboard", "Phase 0"], ["Inbox", "/dashboard/inbox", "Phase 2"], ["Notifications", "/dashboard/operations#queue", "Phase 2"], ["Comments", "/dashboard/channels#comments", "Phase 3"], ["Orders", "/dashboard/orders", "Phase 2"], ["Analytics", "/dashboard/analytics", "Phase 6"], ["Operations", "/dashboard/operations", "New"]] },
   { title: "Grow", items: [["Products", "/dashboard/products", "Phase 1"], ["Knowledge", "/dashboard/knowledge", "Phase 1"], ["Saved replies", "/dashboard/knowledge", "Phase 1"], ["Delivery", "/dashboard/delivery", "Phase 1"], ["Offers", "/dashboard/delivery", "Phase 1"], ["Agent Desk", "/dashboard/agent-desk", "Phase 1"], ["Welcome sequence", "/dashboard/welcome", "P0"], ["Photo + voice", "/dashboard/media", "Phase 4"], ["Follow-ups", "/dashboard/growth#followups", "Phase 6"], ["Broadcasts", "/dashboard/growth#broadcasts", "Phase 6"], ["Leads + bookings", "/dashboard/growth#leads", "Phase 6"], ["Courier + SMS", "/dashboard/growth#courier", "Phase 6"], ["Website widget + shop", "/dashboard/website", "Phase 7"], ["Social scheduler", "/dashboard/social", "Phase 7"]] },
   { title: "Set up", items: [["Business profile", "/dashboard/business", "Phase 0"], ["Setup checklist", "/dashboard/setup", "Phase 0"], ["Channels", "/dashboard/channels", "Phase 3"], ["Credits + usage", "/dashboard/credits", "Phase 2"], ["Billing", "/dashboard/billing", "Phase 5"], ["Team + calls", "/dashboard/developers#team", "Phase 8"], ["Developers", "/dashboard/developers", "Phase 8"], ["Inventory", "/dashboard/inventory", "Phase 8"]] },
   { title: "Help", items: [["Help", "#", "Later"], ["Feedback", "/dashboard/operations", "New"]] },
 ] as const;
+
+/** Demo announcements (labelled demo in UI; real ones come from DB later). */
+export const demoAnnouncements = [
+  { id: "ann-1", title: "Eid delivery cutoff (demo)", body: "Orders after Friday 6 PM ship after Eid.", kind: "banner" as const, active: true },
+  { id: "ann-2", title: "New: call desk queues (demo)", body: "Today / to-call / callbacks / old queues are in Operations.", kind: "popup" as const, active: true },
+  { id: "ann-3", title: "Weekly tip (demo)", body: "Teach unknown questions from Operations so the AI stops guessing.", kind: "list" as const, active: true },
+];
