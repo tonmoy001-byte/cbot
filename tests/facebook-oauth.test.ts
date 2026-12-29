@@ -209,3 +209,71 @@ test("debug_token soft failures fall back to Page probe; diagnostics safe", asyn
   }), "short-token");
   assert.equal(retry.ok && retry.data.pages.length, 1);
 });
+
+test("config_id dialog param only when META_LOGIN_CONFIG_ID set + numeric", () => {
+  const withCfg = oauthConfig({ ...env, META_LOGIN_CONFIG_ID: "987654321" })!;
+  assert.equal(new URL(dialogUrl(withCfg, "s")).searchParams.get("config_id"), "987654321");
+  assert.equal(new URL(dialogUrl(cfg, "s")).searchParams.get("config_id"), null);
+  const bad = oauthConfig({ ...env, META_LOGIN_CONFIG_ID: "not-a-config" })!;
+  assert.equal(new URL(dialogUrl(bad, "s")).searchParams.get("config_id"), null);
+});
+
+test("accounts empty: granular target_ids -> Page token fallback", async () => {
+  // Live shape 2026-12-29: consent passes, /me/accounts [] both retries,
+  // granted Page id only in debug_token granular_scopes target_ids.
+  const r = await listManageablePages(cfg, "long-token", fakeFetch((url) => {
+    const u = new URL(url);
+    if (url.includes("debug_token")) {
+      return u.searchParams.get("input_token") === "long-token"
+        ? { ok: true, status: 200, body: { data: { app_id: "123", type: "USER", is_valid: true,
+            scopes: ["pages_show_list", "pages_messaging", "pages_manage_metadata"],
+            granular_scopes: [
+              { scope: "pages_messaging", target_ids: ["890881904100055"] },
+              { scope: "pages_show_list", target_ids: ["890881904100055", "999"] },
+            ] } } }
+        : { ok: true, status: 200, body: { data: { app_id: "123", type: "PAGE",
+            profile_id: "890881904100055", is_valid: true, scopes: ["pages_messaging"] } } };
+    }
+    if (url.includes("me/accounts")) return { ok: true, status: 200, body: { data: [] } };
+    if (url.includes("890881904100055"))
+      return { ok: true, status: 200, body: { id: "890881904100055", name: "CYBER COVE", access_token: "page-token" } };
+    return { ok: false, status: 400, body: { error: { code: 100 } } };
+  }), "short-token");
+  assert.deepEqual(r.ok && r.data.pages,
+    [{ id: "890881904100055", name: "CYBER COVE", accessToken: "page-token" }]);
+  assert.ok(r.ok && r.data.diagnostics.rejected["granular_pages_found"] === 1);
+  assert.ok(r.ok && !JSON.stringify(r.data.diagnostics).includes("page-token"));
+  assert.ok(r.ok && !JSON.stringify(r.data.diagnostics).includes("890881904100055"));
+});
+
+test("accounts empty: granular rejected/wrong app, business pages fallback", async () => {
+  const r = await listManageablePages(cfg, "user-token", fakeFetch((url) => {
+    if (url.includes("debug_token")) {
+      return new URL(url).searchParams.get("input_token") === "user-token"
+        ? { ok: true, status: 200, body: { data: { app_id: "999", is_valid: true,
+            granular_scopes: [{ scope: "pages_messaging", target_ids: ["1"] }] } } }
+        : { ok: true, status: 200, body: { data: { app_id: "123", type: "PAGE",
+            profile_id: "2", is_valid: true, scopes: ["pages_messaging"] } } };
+    }
+    if (url.includes("me/accounts")) return { ok: true, status: 200, body: { data: [] } };
+    if (url.includes("me/businesses"))
+      return { ok: true, status: 200, body: { data: [{ id: "555" }] } };
+    if (url.includes("555/owned_pages"))
+      return { ok: true, status: 200, body: { data: [{ id: "2", name: "Portfolio Page", access_token: "t2" }] } };
+    if (url.includes("555/client_pages"))
+      return { ok: false, status: 403, body: { error: { code: 200 } } };
+    return { ok: false, status: 400, body: { error: { code: 100 } } };
+  }));
+  assert.deepEqual(r.ok && r.data.pages, [{ id: "2", name: "Portfolio Page", accessToken: "t2" }]);
+  assert.ok(r.ok && r.data.diagnostics.rejected["granular_debug_rejected"] === 1);
+  assert.ok(r.ok && r.data.diagnostics.rejected["business_pages_found"] === 1);
+  // Everything empty/refused: honest empty, reason codes only.
+  const none = await listManageablePages(cfg, "user-token", fakeFetch((url) =>
+    url.includes("debug_token")
+      ? { ok: true, status: 200, body: { data: { app_id: "123", is_valid: true, granular_scopes: [] } } }
+      : url.includes("me/businesses")
+        ? { ok: false, status: 403, body: { error: { code: 200 } } }
+        : { ok: true, status: 200, body: { data: [] } }));
+  assert.deepEqual(none.ok && none.data.pages, []);
+  assert.ok(none.ok && none.data.diagnostics.rejected["granular_no_targets"] >= 1);
+});
