@@ -1,16 +1,28 @@
-import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
 
 /**
  * Encrypted-at-rest secrets (channel Page tokens, webhook signing secrets).
- * AES-256-GCM with CHANNEL_ENCRYPTION_KEY env: 32 bytes, base64 or hex.
+ * AES-256-GCM with CHANNEL_ENCRYPTION_KEY env.
+ * Accepted existing key formats (no new secret needed):
+ * - 64-char hex or base64/base64url decoding to exactly 32 bytes: used as-is.
+ * - Any other strong generated secret of >= 32 characters: SHA-256 derived.
+ *   (Such a key previously failed the config gate and encrypted nothing,
+ *   so deriving cannot break stored data.)
+ * Short/empty key => null (fail closed, never store plaintext).
  * Format: v1.<iv>.<authTag>.<ciphertext> (base64url parts).
- * No key => encrypt/decrypt return null (fail closed, never store plaintext).
  */
 export function encryptionKey(env: Record<string, string | undefined> = process.env): Buffer | null {
-  const raw = env.CHANNEL_ENCRYPTION_KEY?.trim();
+  let raw = env.CHANNEL_ENCRYPTION_KEY?.trim();
   if (!raw) return null;
-  const buf = /^[0-9a-fA-F]{64}$/.test(raw) ? Buffer.from(raw, "hex") : Buffer.from(raw, "base64");
-  return buf.length === 32 ? buf : null;
+  if (raw.length >= 2 && ((raw.startsWith('"') && raw.endsWith('"')) || (raw.startsWith("'") && raw.endsWith("'"))))
+    raw = raw.slice(1, -1).trim();
+  if (!raw) return null;
+  if (/^[0-9a-fA-F]{64}$/.test(raw)) return Buffer.from(raw, "hex");
+  if (/^[A-Za-z0-9+/=_-]+$/.test(raw)) {
+    const buf = Buffer.from(raw, "base64");
+    if (buf.length === 32) return buf;
+  }
+  return raw.length >= 32 ? createHash("sha256").update(raw, "utf8").digest() : null;
 }
 export const encryptionConfigured = (env?: Record<string, string | undefined>) => encryptionKey(env) !== null;
 

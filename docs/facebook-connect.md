@@ -48,11 +48,17 @@ App: **cbot** (ID in `META_APP_ID`). In developers.facebook.com:
 4. Messenger webhook callback stays
    `https://cbot-ivory.vercel.app/api/meta/webhook`, fields
    `messages`, `messaging_postbacks`, `feed`.
-5. Env in Vercel (Production, secret where applicable): `META_APP_ID`,
-   `META_APP_SECRET`, `META_WEBHOOK_VERIFY_TOKEN`, `CHANNEL_ENCRYPTION_KEY`
-   (32-byte base64/hex), `META_OAUTH_REDIRECT_URI` (above),
-   `NEXT_PUBLIC_SITE_URL=https://cbot-ivory.vercel.app`.
+5. Env in Vercel (Production, secret where applicable). Required for
+   Facebook connect: `META_APP_ID`, `META_APP_SECRET`,
+   `CHANNEL_ENCRYPTION_KEY` (32-byte base64/hex recommended; any strong
+   generated secret of 32+ characters also works). Plus
+   `META_WEBHOOK_VERIFY_TOKEN` for the webhook. Optional:
+   `META_OAUTH_REDIRECT_URI` (defaults to the callback above;
+   `NEXT_PUBLIC_SITE_URL` may override the origin). Earlier `FB_APP_ID`/
+   `FB_APP_SECRET`/`FB_VERIFY_TOKEN` names are accepted as aliases.
    Legacy `PAGE_ACCESS_TOKEN`/`META_PAGE_ID` keep CYBER COVE working.
+   `/api/health` → `meta.facebookConnectMissing` lists any blocking env
+   names (never values).
 
 ## Who can connect today vs public launch
 - **Now (app Unpublished/In development):** only app admins/developers/
