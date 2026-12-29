@@ -36,9 +36,17 @@ export async function GET(req: Request) {
 
   const exchanged = await exchangeCode(cfg, code);
   if (!exchanged.ok) return back(req, "connect=error&reason=code_exchange_failed");
-  const listed = await listManageablePages(cfg, exchanged.data.userToken);
-  if (!listed.ok) return back(req, "connect=error&reason=page_list_failed");
-  if (!listed.data.pages.length) return back(req, "connect=error&reason=no_manageable_page");
+  const listed = await listManageablePages(cfg, exchanged.data.userToken, undefined, exchanged.data.shortToken);
+  if (!listed.ok) {
+    console.warn("cbot facebook connect page_list_failed", listed.error);
+    return back(req, `connect=error&reason=page_list_failed&detail=${encodeURIComponent(listed.error)}`);
+  }
+  // Safe diagnostics only: counts + reason codes, never tokens/Page ids.
+  console.warn("cbot facebook connect page list", JSON.stringify(listed.data.diagnostics));
+  if (!listed.data.pages.length) {
+    const detail = Object.keys(listed.data.diagnostics.rejected).join(",") || "accounts_empty";
+    return back(req, `connect=error&reason=no_manageable_page&detail=${encodeURIComponent(detail)}`);
+  }
   const pending = encryptPendingPages(listed.data.pages);
   if (!pending) return back(req, "connect=error&reason=encryption_unavailable");
 

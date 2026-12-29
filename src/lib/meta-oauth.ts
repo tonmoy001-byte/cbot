@@ -134,7 +134,7 @@ async function graph<T>(cfg: OAuthConfig, path: string, params: Record<string, s
 
 /** code -> short user token -> long-lived user token (best effort). */
 export async function exchangeCode(cfg: OAuthConfig, code: string, fetchFn: FetchFn = fetch as unknown as FetchFn):
-  Promise<GraphResult<{ userToken: string }>> {
+  Promise<GraphResult<{ userToken: string; shortToken: string }>> {
   const short = await graph<{ access_token?: string }>(cfg, "oauth/access_token", {
     client_id: cfg.appId, client_secret: cfg.appSecret, redirect_uri: cfg.redirectUri, code,
   }, fetchFn);
@@ -144,7 +144,8 @@ export async function exchangeCode(cfg: OAuthConfig, code: string, fetchFn: Fetc
     grant_type: "fb_exchange_token", client_id: cfg.appId, client_secret: cfg.appSecret,
     fb_exchange_token: short.data.access_token,
   }, fetchFn);
-  return { ok: true, data: { userToken: (long.ok && long.data.access_token) || short.data.access_token } };
+  return { ok: true, data: { userToken: (long.ok && long.data.access_token) || short.data.access_token,
+    shortToken: short.data.access_token } };
 }
 
 export type PendingPage = { id: string; name: string; accessToken: string };
@@ -160,59 +161,118 @@ const strList = (v: unknown): string[] => Array.isArray(v)
  * token itself is the capability proof; webhook subscribe success is
  * still required before a Page is marked connected.
  */
-async function verifyPageToken(cfg: OAuthConfig, page: PendingPage, fetchFn: FetchFn): Promise<boolean> {
+export type PageListDiagnostics = {
+  accountsSeen: number; candidates: number; accepted: number;
+  rejected: Record<string, number>;
+};
+const bump = (d: PageListDiagnostics, code: string) => { d.rejected[code] = (d.rejected[code] ?? 0) + 1; };
+
+/**
+ * Verify a Page token. Hard reject only on positive evidence it is wrong
+ * (invalid / other app / other Page / not a Page token). Live 2026-12-29:
+ * consent passed for CYBER COVE + Sanitary Ghor yet every Page was dropped
+ * (no_manageable_page) with no diagnostic. Facebook Login for Business
+ * debug_token scope reporting is not a reliable sole gate: pages_messaging
+ * may be absent at token level, granular target_ids may be empty, and the
+ * debug call itself may error. Those soft failures fall back to a direct
+ * Graph probe with the Page token (token came from /me/accounts under the
+ * consented user token + appsecret_proof); webhook subscribe success is
+ * still required before a Page is marked connected.
+ */
+async function verifyPageToken(cfg: OAuthConfig, page: PendingPage, fetchFn: FetchFn,
+  diag: PageListDiagnostics): Promise<boolean> {
   const r = await graph<{ data?: Record<string, unknown> }>(cfg, "debug_token", {
     input_token: page.accessToken, access_token: `${cfg.appId}|${cfg.appSecret}`,
   }, fetchFn);
-  if (!r.ok) return false;
-  const d = obj(r.data.data);
-  if (d.is_valid !== true) return false;
-  if (String(d.app_id ?? "") !== cfg.appId) return false;
-  if (d.profile_id != null && String(d.profile_id) !== page.id) return false;
-  if (typeof d.type === "string" && d.type.toUpperCase() !== "PAGE") return false;
-  const scopes = strList(d.scopes).map((s) => s.toLowerCase());
-  const granular = Array.isArray(d.granular_scopes) ? d.granular_scopes.map(obj) : [];
-  const granularMessaging = granular.some((g) => g.scope === "pages_messaging" &&
-    (!Array.isArray(g.target_ids) || g.target_ids.map(String).includes(page.id)));
-  // Scopes reported but messaging absent = not capable, fail closed.
-  // No scope data at all: valid app+Page token stands, subscribe gates.
-  if ((scopes.length || granular.length) && !scopes.includes("pages_messaging") && !granularMessaging)
-    return false;
-  return true;
+  let soft: string | null = null;
+  if (!r.ok) soft = `debug_${r.error}`;
+  else {
+    const d = obj(r.data.data);
+    if (d.is_valid !== true) { bump(diag, "debug_invalid"); return false; }
+    if (String(d.app_id ?? "").trim() !== cfg.appId) { bump(diag, "debug_app_mismatch"); return false; }
+    if (d.profile_id != null && String(d.profile_id) !== page.id) {
+      bump(diag, "debug_profile_mismatch"); return false;
+    }
+    if (typeof d.type === "string" && d.type.toUpperCase() !== "PAGE") {
+      bump(diag, "debug_type_not_page"); return false;
+    }
+    const scopes = (Array.isArray(d.scopes) ? strList(d.scopes)
+      : typeof d.scopes === "string" ? d.scopes.split(",").map((x) => x.trim().toUpperCase()) : [])
+      .map((x) => x.toLowerCase());
+    const granular = Array.isArray(d.granular_scopes) ? d.granular_scopes.map(obj) : [];
+    const granularMessaging = granular.some((g) => g.scope === "pages_messaging" &&
+      (!Array.isArray(g.target_ids) || g.target_ids.length === 0 ||
+        g.target_ids.map(String).includes(page.id)));
+    if ((scopes.length || granular.length) && !scopes.includes("pages_messaging") && !granularMessaging)
+      soft = "debug_no_messaging_scope";
+  }
+  if (!soft) return true;
+  // Soft failure: probe the Page node with its own token + proof.
+  const probe = await graph<{ id?: unknown }>(cfg, page.id, {
+    fields: "id,name", access_token: page.accessToken,
+    appsecret_proof: appsecretProof(page.accessToken, cfg.appSecret),
+  }, fetchFn);
+  if (probe.ok && String(probe.data.id ?? "") === page.id) {
+    bump(diag, `${soft}_probe_ok`); return true;
+  }
+  bump(diag, soft); return false;
 }
-export async function listManageablePages(cfg: OAuthConfig, userToken: string,
-  fetchFn: FetchFn = fetch as unknown as FetchFn): Promise<GraphResult<{ pages: PendingPage[] }>> {
+
+async function listAccounts(cfg: OAuthConfig, userToken: string, fields: string, fetchFn: FetchFn,
+  diag: PageListDiagnostics): Promise<GraphResult<PendingPage[]>> {
   const candidates: PendingPage[] = [];
   let after: string | undefined;
   for (let i = 0; i < 5; i++) {
     const r = await graph<{ data?: unknown[]; paging?: { cursors?: { after?: string }; next?: string } }>(
       cfg, "me/accounts", {
-        fields: "id,name,access_token,tasks", limit: "100",
+        fields, limit: "100",
         access_token: userToken, appsecret_proof: appsecretProof(userToken, cfg.appSecret),
         ...(after ? { after } : {}),
       }, fetchFn);
     if (!r.ok) return r;
     for (const raw of r.data.data ?? []) {
+      diag.accountsSeen++;
       const p = obj(raw);
       const id = typeof p.id === "string" ? p.id : typeof p.id === "number" ? String(p.id) : "";
       const token = typeof p.access_token === "string" ? p.access_token.trim() : "";
-      if (!id || !token) continue;
+      if (!id || !token) { bump(diag, "account_no_token"); continue; }
       const capability = [...strList(p.tasks), ...strList(p.perms)];
-      // Explicit capability list without manage/messaging (e.g. ANALYZE
-      // only) is rejected; omitted tasks (Login for Business) go to
-      // token verification below instead of being dropped.
-      if (capability.length && !capability.includes("MANAGE") && !capability.includes("MESSAGING"))
-        continue;
+      if (capability.length && !capability.includes("MANAGE") && !capability.includes("MESSAGING")) {
+        bump(diag, "account_capability"); continue;
+      }
       if (!candidates.some((c) => c.id === id))
         candidates.push({ id, name: typeof p.name === "string" && p.name ? p.name : id, accessToken: token });
     }
     after = r.data.paging?.next ? r.data.paging.cursors?.after : undefined;
     if (!after) break;
   }
+  return { ok: true, data: candidates };
+}
+
+export async function listManageablePages(cfg: OAuthConfig, userToken: string,
+  fetchFn: FetchFn = fetch as unknown as FetchFn, fallbackToken?: string):
+  Promise<GraphResult<{ pages: PendingPage[]; diagnostics: PageListDiagnostics }>> {
+  const diag: PageListDiagnostics = { accountsSeen: 0, candidates: 0, accepted: 0, rejected: {} };
+  let listed = await listAccounts(cfg, userToken, "id,name,access_token,tasks", fetchFn, diag);
+  if (!listed.ok) return listed;
+  // Empty list can mean the tasks field / long-lived token shape hid the
+  // Pages: retry once without tasks, then once with the short-lived token.
+  if (!listed.data.length && diag.accountsSeen === 0) {
+    bump(diag, "accounts_empty_retry_no_tasks");
+    listed = await listAccounts(cfg, userToken, "id,name,access_token", fetchFn, diag);
+    if (!listed.ok) return listed;
+  }
+  if (!listed.data.length && diag.accountsSeen === 0 && fallbackToken && fallbackToken !== userToken) {
+    bump(diag, "accounts_empty_retry_short_token");
+    listed = await listAccounts(cfg, fallbackToken, "id,name,access_token,tasks", fetchFn, diag);
+    if (!listed.ok) return listed;
+  }
+  diag.candidates = listed.data.length;
   const pages: PendingPage[] = [];
-  for (const c of candidates.slice(0, 100))
-    if (await verifyPageToken(cfg, c, fetchFn)) pages.push(c);
-  return { ok: true, data: { pages } };
+  for (const c of listed.data.slice(0, 100))
+    if (await verifyPageToken(cfg, c, fetchFn, diag)) pages.push(c);
+  diag.accepted = pages.length;
+  return { ok: true, data: { pages, diagnostics: diag } };
 }
 
 export async function subscribePage(cfg: OAuthConfig, page: PendingPage,
