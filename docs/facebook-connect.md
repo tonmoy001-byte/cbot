@@ -11,6 +11,13 @@ Instagram, posting, or ads access like broad competitor integrations).
 2. Facebook redirects to `/api/meta/oauth/callback`. Server validates state
    + session, exchanges the code server-side (app secret never in browser),
    upgrades to a long-lived user token, lists Pages from `/me/accounts`.
+   Asset-scoped grants (owner picks specific Pages in Facebook Login for
+   Business) and Business-Portfolio-only access can leave `/me/accounts`
+   empty even after consent (live 2026-12-29); the callback then falls
+   back to `debug_token` `granular_scopes` `pages_messaging`
+   `target_ids` -> Page node `access_token`, then
+   `me/businesses` -> `owned_pages`/`client_pages`. Every candidate
+   still passes the same Page-token verification + webhook subscribe.
    Facebook Login for Business may return `MESSAGING` task or omit
    `tasks`, so a Page is accepted when it has a Page token that
    `debug_token` verifies for this app + Page with `pages_messaging`
@@ -46,7 +53,24 @@ ads, email. Add a scope only when a shipped feature truly needs it.
 
 ## Meta app settings the owner must set (user-only)
 App: **cbot** (ID in `META_APP_ID`). In developers.facebook.com:
-1. Add product **Facebook Login** (and Messenger, already added).
+1. Add product **Facebook Login for Business** (and Messenger, already
+   added), then create a **Configuration** — this is the step that makes
+   Page selection work for other shop owners:
+   - App dashboard → Facebook Login for Business → **Configurations** →
+     Create configuration.
+   - Login variation: **General** (not WhatsApp Embedded Signup).
+   - Access token type: **User access token** (not system user).
+   - Assets: **Facebook Pages** (allow selecting specific Pages).
+   - Permissions: exactly `pages_show_list`, `pages_messaging`,
+     `pages_manage_metadata`. Do not add engagement/business/Instagram
+     permissions (engagement scopes were rejected live as Invalid).
+   - Save, copy the numeric **Configuration ID**, set it in Vercel
+     Production env as `META_LOGIN_CONFIG_ID` (not a secret, but env
+     only — never hardcode), redeploy. The OAuth dialog then sends
+     `config_id`, so owners get the Page-picker asset flow Meta expects.
+   - If the dashboard offers no Pages asset type for this app/use case,
+     note the exact options shown; the granular/business fallbacks in
+     code still apply, but public launch needs the configuration.
 2. Facebook Login → Settings → **Valid OAuth Redirect URIs**: add exactly
    `https://cbot-ivory.vercel.app/api/meta/oauth/callback`
    (must match `META_OAUTH_REDIRECT_URI` env character-for-character).
@@ -64,7 +88,8 @@ App: **cbot** (ID in `META_APP_ID`). In developers.facebook.com:
    `CHANNEL_ENCRYPTION_KEY` (32-byte base64/hex recommended; any strong
    generated secret of 32+ characters also works). Plus
    `META_WEBHOOK_VERIFY_TOKEN` for the webhook. Optional:
-   `META_OAUTH_REDIRECT_URI` (defaults to the callback above;
+   `META_LOGIN_CONFIG_ID` (configuration id from step 1; strongly
+   recommended), `META_OAUTH_REDIRECT_URI` (defaults to the callback above;
    `NEXT_PUBLIC_SITE_URL` may override the origin). Earlier `FB_APP_ID`/
    `FB_APP_SECRET`/`FB_VERIFY_TOKEN` names are accepted as aliases.
    Legacy `PAGE_ACCESS_TOKEN`/`META_PAGE_ID` keep CYBER COVE working.

@@ -35,7 +35,7 @@ export const WEBHOOK_FIELDS = ["messages", "messaging_postbacks"] as const;
 export const STATE_TTL_MS = 10 * 60_000;
 export const SELECT_COOKIE = "cbot_fb_select";
 
-export type OAuthConfig = { appId: string; appSecret: string; redirectUri: string; graphVersion: string };
+export type OAuthConfig = { appId: string; appSecret: string; redirectUri: string; graphVersion: string; loginConfigId?: string };
 export const DEFAULT_REDIRECT_URI = "https://cbot-ivory.vercel.app/api/meta/oauth/callback";
 const unquote = (v: string | undefined) => {
   let s = v?.trim();
@@ -78,7 +78,14 @@ export function oauthConfig(env: Record<string, string | undefined> = process.en
   if (!meta.appId || !meta.appSecret || !encryptionConfigured(env)) return null;
   const uri = redirectUri(env);
   if (!uri) return null;
-  return { appId: meta.appId, appSecret: meta.appSecret, redirectUri: uri, graphVersion: meta.graphVersion };
+  // Facebook Login for Business: a Configuration (config_id) defines the
+  // asset type + permissions the dialog asks for. Without it the dialog
+  // can grant asset-scoped access that /me/accounts never lists (live
+  // 2026-12-29: consent passed, accounts empty). Optional env; when set
+  // it must be the numeric configuration id from the Meta app dashboard.
+  const loginConfigId = unquote(env.META_LOGIN_CONFIG_ID);
+  return { appId: meta.appId, appSecret: meta.appSecret, redirectUri: uri, graphVersion: meta.graphVersion,
+    ...(loginConfigId && /^\d+$/.test(loginConfigId) ? { loginConfigId } : {}) };
 }
 
 export const hashToken = (t: string) => createHash("sha256").update(t, "utf8").digest("hex");
@@ -104,6 +111,7 @@ export function dialogUrl(cfg: OAuthConfig, state: string): string {
   u.searchParams.set("state", state);
   u.searchParams.set("scope", OAUTH_SCOPES.join(","));
   u.searchParams.set("response_type", "code");
+  if (cfg.loginConfigId) u.searchParams.set("config_id", cfg.loginConfigId);
   return u.toString();
 }
 
@@ -249,6 +257,90 @@ async function listAccounts(cfg: OAuthConfig, userToken: string, fields: string,
   return { ok: true, data: candidates };
 }
 
+
+/**
+ * Asset-scoped grant fallback. Facebook Login for Business lets the owner
+ * pick specific Pages; that grant is asset-scoped and /me/accounts can
+ * return [] even though consent passed (live 2026-12-29, detail=
+ * accounts_empty_retry_no_tasks,accounts_empty_retry_short_token). The
+ * granted Page ids live in debug_token granular_scopes target_ids.
+ * Resolve each id's Page token via the Page node with the consented user
+ * token, then run the same verifyPageToken gate as /me/accounts Pages.
+ * Fail closed: debug must show a valid token for THIS app, and only
+ * pages_messaging target ids are trusted as Page ids (other scopes can
+ * target businesses/other assets).
+ */
+async function granularPages(cfg: OAuthConfig, userToken: string, fetchFn: FetchFn,
+  diag: PageListDiagnostics): Promise<PendingPage[]> {
+  const r = await graph<{ data?: Record<string, unknown> }>(cfg, "debug_token", {
+    input_token: userToken, access_token: `${cfg.appId}|${cfg.appSecret}`,
+  }, fetchFn);
+  if (!r.ok) { bump(diag, `granular_debug_${r.error}`); return []; }
+  const d = obj(r.data.data);
+  if (d.is_valid !== true || String(d.app_id ?? "").trim() !== cfg.appId) {
+    bump(diag, "granular_debug_rejected"); return [];
+  }
+  const granular = Array.isArray(d.granular_scopes) ? d.granular_scopes.map(obj) : [];
+  const ids = [...new Set(granular
+    .filter((g) => g.scope === "pages_messaging" && Array.isArray(g.target_ids))
+    .flatMap((g) => (g.target_ids as unknown[]).map(String))
+    .filter((id) => /^\d+$/.test(id)))].slice(0, 100);
+  if (!ids.length) { bump(diag, "granular_no_targets"); return []; }
+  const pages: PendingPage[] = [];
+  for (const id of ids) {
+    const node = await graph<{ id?: unknown; name?: unknown; access_token?: unknown }>(cfg, id, {
+      fields: "id,name,access_token", access_token: userToken,
+      appsecret_proof: appsecretProof(userToken, cfg.appSecret),
+    }, fetchFn);
+    const token = node.ok && typeof node.data.access_token === "string"
+      ? node.data.access_token.trim() : "";
+    if (!node.ok || String(node.data.id ?? "") !== id || !token) {
+      bump(diag, "granular_page_token_missing"); continue;
+    }
+    pages.push({ id, name: typeof node.data.name === "string" && node.data.name ? node.data.name : id,
+      accessToken: token });
+  }
+  if (pages.length) bump(diag, "granular_pages_found");
+  return pages;
+}
+
+/**
+ * Business-portfolio fallback: Pages reached only through a Business
+ * Portfolio assignment also miss /me/accounts. Try me/businesses ->
+ * owned_pages/client_pages with the consented token. This needs no extra
+ * scope request here; if Meta refuses (business_management not granted)
+ * the diagnostic records it and connect still fails closed honestly.
+ */
+async function businessPages(cfg: OAuthConfig, userToken: string, fetchFn: FetchFn,
+  diag: PageListDiagnostics): Promise<PendingPage[]> {
+  const biz = await graph<{ data?: unknown[] }>(cfg, "me/businesses", {
+    fields: "id", limit: "25", access_token: userToken,
+    appsecret_proof: appsecretProof(userToken, cfg.appSecret),
+  }, fetchFn);
+  if (!biz.ok) { bump(diag, `business_lookup_${biz.error}`); return []; }
+  const pages: PendingPage[] = [];
+  for (const raw of (biz.data.data ?? []).slice(0, 25)) {
+    const bizId = String(obj(raw).id ?? "");
+    if (!/^\d+$/.test(bizId)) continue;
+    for (const edge of ["owned_pages", "client_pages"]) {
+      const r = await graph<{ data?: unknown[] }>(cfg, `${bizId}/${edge}`, {
+        fields: "id,name,access_token", limit: "100", access_token: userToken,
+        appsecret_proof: appsecretProof(userToken, cfg.appSecret),
+      }, fetchFn);
+      if (!r.ok) { bump(diag, `business_${edge}_${r.error}`); continue; }
+      for (const item of r.data.data ?? []) {
+        const p = obj(item);
+        const id = typeof p.id === "string" ? p.id : typeof p.id === "number" ? String(p.id) : "";
+        const token = typeof p.access_token === "string" ? p.access_token.trim() : "";
+        if (id && token && !pages.some((x) => x.id === id))
+          pages.push({ id, name: typeof p.name === "string" && p.name ? p.name : id, accessToken: token });
+      }
+    }
+  }
+  if (pages.length) bump(diag, "business_pages_found");
+  return pages;
+}
+
 export async function listManageablePages(cfg: OAuthConfig, userToken: string,
   fetchFn: FetchFn = fetch as unknown as FetchFn, fallbackToken?: string):
   Promise<GraphResult<{ pages: PendingPage[]; diagnostics: PageListDiagnostics }>> {
@@ -266,6 +358,14 @@ export async function listManageablePages(cfg: OAuthConfig, userToken: string,
     bump(diag, "accounts_empty_retry_short_token");
     listed = await listAccounts(cfg, fallbackToken, "id,name,access_token,tasks", fetchFn, diag);
     if (!listed.ok) return listed;
+  }
+  if (!listed.data.length) {
+    // Asset-scoped / portfolio grants: /me/accounts stays empty.
+    let extra = await granularPages(cfg, userToken, fetchFn, diag);
+    if (!extra.length && fallbackToken && fallbackToken !== userToken)
+      extra = await granularPages(cfg, fallbackToken, fetchFn, diag);
+    if (!extra.length) extra = await businessPages(cfg, userToken, fetchFn, diag);
+    listed = { ok: true, data: extra };
   }
   diag.candidates = listed.data.length;
   const pages: PendingPage[] = [];
