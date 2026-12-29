@@ -1,3 +1,4 @@
+import type { Prisma } from "@prisma/client";
 import { prisma } from "./db";
 import {
   hashPassword, hashSessionToken, newSessionToken, normalizeEmail,
@@ -30,7 +31,7 @@ export async function registerOwner(input: { email: string; password: string; na
   let slug = base;
   for (let i = 2; await db.workspace.findUnique({ where: { slug } }); i++) slug = `${base}-${i}`;
   const passwordHash = await hashPassword(input.password);
-  const user = await db.$transaction(async (tx: typeof db) => {
+  const user = await db.$transaction(async (tx: Prisma.TransactionClient) => {
     const u = await tx.user.create({ data: { email, name: input.name?.trim() || null, passwordHash } });
     const w = await tx.workspace.create({ data: { slug, name: input.shopName.trim() } });
     await tx.membership.create({ data: { userId: u.id, workspaceId: w.id, role: "OWNER", onDuty: true } });
