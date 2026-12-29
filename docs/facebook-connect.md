@@ -10,7 +10,11 @@ Instagram, posting, or ads access like broad competitor integrations).
    and redirects to Facebook Login.
 2. Facebook redirects to `/api/meta/oauth/callback`. Server validates state
    + session, exchanges the code server-side (app secret never in browser),
-   upgrades to a long-lived user token, lists Pages with `MANAGE` task.
+   upgrades to a long-lived user token, lists Pages from `/me/accounts`.
+   Facebook Login for Business may return `MESSAGING` task or omit
+   `tasks`, so a Page is accepted when it has a Page token that
+   `debug_token` verifies for this app + Page with `pages_messaging`
+   capability (explicit analyze-only Pages are rejected).
 3. Owner picks a Page (always confirms, even if only one). Pending Pages are
    stored AES-256-GCM encrypted; picker uses an httpOnly cookie.
 4. `/api/meta/oauth/select` subscribes the Page to webhook fields

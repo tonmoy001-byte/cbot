@@ -19,7 +19,7 @@ const REASONS: Record<string, string> = {
   state_tenant_mismatch: "Connect link belongs to another account/workspace. Start again from this workspace.",
   code_exchange_failed: "Facebook code exchange failed. Check the redirect URI in Meta app settings, then try again.",
   page_list_failed: "Could not list your Pages from Facebook. Try again.",
-  no_manageable_page: "No Page found where you have full manage access. You need admin/manage access to the Page.",
+  no_manageable_page: "No Page found with Messenger access for cbot. Select your Page in the Facebook dialog and allow Page messaging, then try again.",
   encryption_unavailable: "Server encryption key missing, so the Page token cannot be stored safely. Nothing was connected.",
   selection_expired: "Page selection expired. Connect again.",
   page_not_in_selection: "That Page was not in your Facebook selection.",

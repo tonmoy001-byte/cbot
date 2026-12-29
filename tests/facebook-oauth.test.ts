@@ -110,14 +110,51 @@ test("code exchange server-side, long-lived upgrade, error honest", async () => 
   assert.equal(bad.ok, false);
 });
 
-test("page list keeps only MANAGE pages; subscribe requires success", async () => {
-  const listed = await listManageablePages(cfg, "user-token", fakeFetch(() => ({
-    ok: true, status: 200, body: { data: [
+test("page list: MANAGE/MESSAGING/omitted tasks + verified token; subscribe requires success", async () => {
+  // Realistic Graph shapes: Login for Business may return MESSAGING task
+  // or omit tasks entirely (live CYBER COVE connect, 2026-12-29).
+  const debugOk = (id: string) => ({ data: { app_id: "123", type: "PAGE", profile_id: id,
+    is_valid: true, scopes: ["pages_show_list", "pages_messaging", "pages_manage_metadata"] } });
+  const listed = await listManageablePages(cfg, "user-token", fakeFetch((url) => {
+    if (url.includes("debug_token")) {
+      const input = new URL(url).searchParams.get("input_token");
+      return { ok: true, status: 200, body: debugOk(input === "t1" ? "1" : input === "t4" ? "4" : "5") };
+    }
+    return { ok: true, status: 200, body: { data: [
       { id: "1", name: "Mine", access_token: "t1", tasks: ["MANAGE", "CREATE_CONTENT"] },
       { id: "2", name: "Viewer only", access_token: "t2", tasks: ["ANALYZE"] },
       { id: "3", name: "No token", tasks: ["MANAGE"] },
-    ] } })));
-  assert.deepEqual(listed.ok && listed.data.pages, [{ id: "1", name: "Mine", accessToken: "t1" }]);
+      { id: 4, name: "Messaging task", access_token: "t4", tasks: ["MESSAGING", "MODERATE"] },
+      { id: "5", name: "No tasks field", access_token: "t5" },
+    ] } };
+  }));
+  assert.deepEqual(listed.ok && listed.data.pages, [
+    { id: "1", name: "Mine", accessToken: "t1" },
+    { id: "4", name: "Messaging task", accessToken: "t4" },
+    { id: "5", name: "No tasks field", accessToken: "t5" },
+  ]);
+
+  // Fail closed: invalid token, wrong app, wrong Page, no messaging scope.
+  for (const debug of [
+    { data: { app_id: "123", type: "PAGE", profile_id: "1", is_valid: false, scopes: ["pages_messaging"] } },
+    { data: { app_id: "999", type: "PAGE", profile_id: "1", is_valid: true, scopes: ["pages_messaging"] } },
+    { data: { app_id: "123", type: "PAGE", profile_id: "777", is_valid: true, scopes: ["pages_messaging"] } },
+    { data: { app_id: "123", type: "USER", profile_id: "1", is_valid: true, scopes: ["pages_messaging"] } },
+    { data: { app_id: "123", type: "PAGE", profile_id: "1", is_valid: true, scopes: ["pages_show_list"] } },
+  ]) {
+    const r = await listManageablePages(cfg, "user-token", fakeFetch((url) =>
+      url.includes("debug_token")
+        ? { ok: true, status: 200, body: debug }
+        : { ok: true, status: 200, body: { data: [{ id: "1", name: "Mine", access_token: "t1" }] } }));
+    assert.deepEqual(r.ok && r.data.pages, []);
+  }
+  // Granular scope targeted at the Page counts as messaging capability.
+  const granular = await listManageablePages(cfg, "user-token", fakeFetch((url) =>
+    url.includes("debug_token")
+      ? { ok: true, status: 200, body: { data: { app_id: "123", type: "PAGE", profile_id: "1",
+          is_valid: true, granular_scopes: [{ scope: "pages_messaging", target_ids: ["1"] }] } } }
+      : { ok: true, status: 200, body: { data: [{ id: "1", name: "Mine", access_token: "t1", tasks: [{ name: "MESSAGING" }] }] } }));
+  assert.deepEqual(granular.ok && granular.data.pages, [{ id: "1", name: "Mine", accessToken: "t1" }]);
 
   let body = "";
   const sub = await subscribePage(cfg, { id: "1", name: "Mine", accessToken: "t1" },

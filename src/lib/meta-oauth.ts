@@ -148,9 +148,41 @@ export async function exchangeCode(cfg: OAuthConfig, code: string, fetchFn: Fetc
 }
 
 export type PendingPage = { id: string; name: string; accessToken: string };
+const strList = (v: unknown): string[] => Array.isArray(v)
+  ? v.map((x) => typeof x === "string" ? x : String(obj(x).name ?? "")).filter(Boolean).map((s) => s.toUpperCase())
+  : [];
+/**
+ * Verify a Page token really belongs to this app + Page and carries
+ * messaging capability (debug_token). Facebook Login for Business may
+ * omit `tasks` or return MESSAGING instead of MANAGE on /me/accounts
+ * (live 2026-12-29: consent passed, CYBER COVE selected, then
+ * no_manageable_page), so tasks alone must not gate the picker. The
+ * token itself is the capability proof; webhook subscribe success is
+ * still required before a Page is marked connected.
+ */
+async function verifyPageToken(cfg: OAuthConfig, page: PendingPage, fetchFn: FetchFn): Promise<boolean> {
+  const r = await graph<{ data?: Record<string, unknown> }>(cfg, "debug_token", {
+    input_token: page.accessToken, access_token: `${cfg.appId}|${cfg.appSecret}`,
+  }, fetchFn);
+  if (!r.ok) return false;
+  const d = obj(r.data.data);
+  if (d.is_valid !== true) return false;
+  if (String(d.app_id ?? "") !== cfg.appId) return false;
+  if (d.profile_id != null && String(d.profile_id) !== page.id) return false;
+  if (typeof d.type === "string" && d.type.toUpperCase() !== "PAGE") return false;
+  const scopes = strList(d.scopes).map((s) => s.toLowerCase());
+  const granular = Array.isArray(d.granular_scopes) ? d.granular_scopes.map(obj) : [];
+  const granularMessaging = granular.some((g) => g.scope === "pages_messaging" &&
+    (!Array.isArray(g.target_ids) || g.target_ids.map(String).includes(page.id)));
+  // Scopes reported but messaging absent = not capable, fail closed.
+  // No scope data at all: valid app+Page token stands, subscribe gates.
+  if ((scopes.length || granular.length) && !scopes.includes("pages_messaging") && !granularMessaging)
+    return false;
+  return true;
+}
 export async function listManageablePages(cfg: OAuthConfig, userToken: string,
   fetchFn: FetchFn = fetch as unknown as FetchFn): Promise<GraphResult<{ pages: PendingPage[] }>> {
-  const pages: PendingPage[] = [];
+  const candidates: PendingPage[] = [];
   let after: string | undefined;
   for (let i = 0; i < 5; i++) {
     const r = await graph<{ data?: unknown[]; paging?: { cursors?: { after?: string }; next?: string } }>(
@@ -161,14 +193,25 @@ export async function listManageablePages(cfg: OAuthConfig, userToken: string,
       }, fetchFn);
     if (!r.ok) return r;
     for (const raw of r.data.data ?? []) {
-      const p = obj(raw), tasks = Array.isArray(p.tasks) ? p.tasks.map(String) : [];
-      // Only Pages the user can fully manage can grant messaging/webhooks.
-      if (typeof p.id === "string" && typeof p.access_token === "string" && tasks.includes("MANAGE"))
-        pages.push({ id: p.id, name: typeof p.name === "string" ? p.name : p.id, accessToken: p.access_token });
+      const p = obj(raw);
+      const id = typeof p.id === "string" ? p.id : typeof p.id === "number" ? String(p.id) : "";
+      const token = typeof p.access_token === "string" ? p.access_token.trim() : "";
+      if (!id || !token) continue;
+      const capability = [...strList(p.tasks), ...strList(p.perms)];
+      // Explicit capability list without manage/messaging (e.g. ANALYZE
+      // only) is rejected; omitted tasks (Login for Business) go to
+      // token verification below instead of being dropped.
+      if (capability.length && !capability.includes("MANAGE") && !capability.includes("MESSAGING"))
+        continue;
+      if (!candidates.some((c) => c.id === id))
+        candidates.push({ id, name: typeof p.name === "string" && p.name ? p.name : id, accessToken: token });
     }
     after = r.data.paging?.next ? r.data.paging.cursors?.after : undefined;
     if (!after) break;
   }
+  const pages: PendingPage[] = [];
+  for (const c of candidates.slice(0, 100))
+    if (await verifyPageToken(cfg, c, fetchFn)) pages.push(c);
   return { ok: true, data: { pages } };
 }
 
