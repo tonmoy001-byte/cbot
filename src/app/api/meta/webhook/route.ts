@@ -25,7 +25,7 @@ export async function GET(req: Request) {
 
 /**
  * Inbound Messenger/comment events. Signature required (401 bad, 503 when
- * META_APP_SECRET unset). Messages batch 15s (Phase 2 engine), then the
+ * META_APP_SECRET unset). Messages batch 4s (Phase 2 engine), then the
  * grounded reply is sent through the adapter — not_configured without a
  * Page token, never a fake send. In-memory store until DB phase.
  */
@@ -72,7 +72,7 @@ export async function POST(req: Request) {
       const envWait = process.env.META_BATCH_WAIT_MS;
       const waitMs = envWait !== undefined
         ? Math.min(120_000, Math.max(0, Number(envWait) || 0))
-        : Math.min(120_000, Math.max(0, (r.channel?.waitSeconds ?? 15) * 1000));
+        : Math.min(120_000, Math.max(0, (r.channel?.waitSeconds ?? 4) * 1000));
       // after() keeps the serverless function alive past the response;
       // a bare setTimeout+unref is frozen/killed on Vercel (no-reply bug).
       after(async () => {
@@ -91,15 +91,6 @@ export async function POST(req: Request) {
           console.info(JSON.stringify({ event: "model_reply", ok: m.ok, error: m.ok ? null : m.error }));
           if (m.ok) replies = replies.map((x) => x.id === aiReply.id ? { ...x, text: m.text } : x);
         }
-        const reply = replies.at(-1);
-        // Phase 9: persist conversation/messages/ledger when DB present.
-        await persistMessengerTurn({
-          pageId: ev.pageId ?? config.pageId ?? "", psid,
-          customerText: ev.text, providerMessageId: ev.providerMessageId,
-          replyText: replies.map((m) => m.text).join("\n---\n") || undefined, replyCredit: reply?.meta?.includes("credit 1") ? 1 : 0,
-          mode: convAfter?.mode, handoverReason: convAfter?.handoverReason,
-          pageAccessToken: config.pageAccessToken,
-        }).catch((e) => console.info(JSON.stringify({ event: "meta_persist_failed", detail: String(e).slice(0, 160) })));
         if (replies.length && psid) {
           const lastCustomerAt = Math.max(...(convAfter?.messages.filter((m) => m.from === "customer").map((m) => m.at) ?? [Date.now()]));
           for (const reply of replies) {
@@ -112,6 +103,16 @@ export async function POST(req: Request) {
         } else {
           console.info(JSON.stringify({ event: "meta_reply_none", conversationId: convId }));
         }
+        const reply = replies.at(-1);
+        // Persist after sending: customer sees the reply first.
+        // Phase 9: persist conversation/messages/ledger when DB present.
+        await persistMessengerTurn({
+          pageId: ev.pageId ?? config.pageId ?? "", psid,
+          customerText: ev.text, providerMessageId: ev.providerMessageId,
+          replyText: replies.map((m) => m.text).join("\n---\n") || undefined, replyCredit: reply?.meta?.includes("credit 1") ? 1 : 0,
+          mode: convAfter?.mode, handoverReason: convAfter?.handoverReason,
+          pageAccessToken: config.pageAccessToken,
+        }).catch((e) => console.info(JSON.stringify({ event: "meta_persist_failed", detail: String(e).slice(0, 160) })));
       });
     }
   }

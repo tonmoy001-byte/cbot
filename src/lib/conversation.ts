@@ -30,7 +30,7 @@ export type EngineState = {
   teach?: import("./teach").TeachState;
   whatsappSub?: { status: "active" | "expired"; startedAt: number; expiresAt: number; months: number; pricePerMonthBdt: number; source?: string; reminderQueuedFor?: number } | null;
 };
-export const BATCH_MS = 15_000;
+export const BATCH_MS = 4_000; // was 15s: felt like no-reply; still merges rapid multi-line messages
 export const AI_REPLY_CREDIT = 1;
 let seq = 1000;
 const id = (p: string) => `${p}${++seq}`;

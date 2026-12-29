@@ -55,7 +55,7 @@ export const gatedAdapter=(plug:string,env:Record<string,string|undefined>=proce
 
 // ---- channel settings / Meta sales reporting ----
 export type ChannelSettings={pageId:string;messenger:boolean;comments:boolean;memory:boolean;salesLeads:boolean;waitSeconds:number;salesReporting:boolean};
-export const defaultChannel=(pageId:string):ChannelSettings=>({pageId,messenger:true,comments:true,memory:true,salesLeads:false,waitSeconds:15,salesReporting:true});
+export const defaultChannel=(pageId:string):ChannelSettings=>({pageId,messenger:true,comments:true,memory:true,salesLeads:false,waitSeconds:4,salesReporting:true});
 export function validateChannel(c:ChannelSettings){const e:string[]=[];if(!clean(c.pageId))e.push("pageId required");
  if(c.waitSeconds<0||c.waitSeconds>120)e.push("waitSeconds 0-120");return{ok:!e.length,errors:e};}
 /** Meta sales reporting: amount + Messenger ID only, reject >7 days. */

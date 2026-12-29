@@ -16,11 +16,24 @@ const strs = (v: unknown): string[] => (Array.isArray(v) ? v.map(String) : []);
 
 export const primarySlug = () => process.env.CBOT_WORKSPACE_SLUG?.trim() || "cbot-shop";
 
+// Perf: DB is in Singapore; every uncached load was 2 upserts + 9 queries.
+// Cache per warm instance (brain 60s, workspace 5m), dedupe in-flight loads.
+// saveBrain invalidates, so edits show immediately on that instance; other
+// instances converge within 60s. Tenant isolation unchanged: key=workspaceId.
+const BRAIN_TTL_MS = 60_000, WS_TTL_MS = 300_000;
+const brainCache = new Map<string, { at: number; brain: Brain }>();
+const brainInflight = new Map<string, Promise<Brain>>();
+let wsCache: { at: number; slug: string; ws: { id: string; slug: string; name: string } } | null = null;
+export function invalidateBrain(workspaceId?: string) {
+  if (workspaceId) brainCache.delete(workspaceId); else brainCache.clear();
+}
+
 /** Env-configured shop workspace (Messenger Page + public shop/orders). */
 export async function primaryWorkspace() {
   const db = prisma();
   if (!db) return null;
   const slug = primarySlug();
+  if (wsCache && wsCache.slug === slug && Date.now() - wsCache.at < WS_TTL_MS) return wsCache.ws;
   const workspace = await db.workspace.upsert({
     where: { slug }, update: {},
     create: { slug, name: process.env.CBOT_WORKSPACE_NAME?.trim() || "cbot shop" },
@@ -29,10 +42,23 @@ export async function primaryWorkspace() {
     where: { workspaceId: workspace.id }, update: {},
     create: { workspaceId: workspace.id, balance: 50, trialEndsAt: new Date(Date.now() + 7 * 86400_000) },
   });
+  wsCache = { at: Date.now(), slug, ws: workspace };
   return workspace;
 }
 
 export async function loadBrain(workspaceId: string): Promise<Brain> {
+  const hit = brainCache.get(workspaceId);
+  if (hit && Date.now() - hit.at < BRAIN_TTL_MS) return clone(hit.brain);
+  const pending = brainInflight.get(workspaceId);
+  if (pending) return clone(await pending);
+  const load = loadBrainUncached(workspaceId)
+    .then((brain) => { brainCache.set(workspaceId, { at: Date.now(), brain }); return brain; })
+    .finally(() => brainInflight.delete(workspaceId));
+  brainInflight.set(workspaceId, load);
+  return clone(await load);
+}
+
+async function loadBrainUncached(workspaceId: string): Promise<Brain> {
   const db = prisma();
   if (!db) return clone(emptyBrain);
   const [workspace, categories, products, knowledge, saved, delivery, offers, instruction, shopConfig] =
@@ -160,5 +186,6 @@ export async function saveBrain(workspaceId: string, raw: unknown): Promise<{ br
         status: "published", body: brain.instructions, disclosure: "AI assistant", publishedAt: new Date() } });
     }
   });
+  invalidateBrain(workspaceId);
   return { brain: await loadBrain(workspaceId) };
 }

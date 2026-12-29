@@ -25,7 +25,7 @@ export function getModelConfig(env: Record<string, string | undefined> = process
   return {
     provider, model: env.MODEL_NAME?.trim() || undefined,
     apiKey: env.MODEL_PROVIDER_API_KEY?.trim() || undefined, baseUrl,
-    timeoutMs: Number.isFinite(timeout) && timeout >= 1000 ? Math.min(timeout, 30_000) : 12_000,
+    timeoutMs: Number.isFinite(timeout) && timeout >= 1000 ? Math.min(timeout, 30_000) : 8_000,
   };
 }
 export const modelConfigured = (c: ModelConfig) => Boolean(c.provider && c.model && c.apiKey && /^https:\/\//.test(c.baseUrl));
@@ -103,7 +103,7 @@ export async function modelReply(input: {
     const res = await fetchFn(`${config.baseUrl}/chat/completions`, {
       method: "POST", signal: ctrl.signal,
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${config.apiKey}` },
-      body: JSON.stringify({ model: config.model, messages, temperature: 0.3, max_tokens: 350 }),
+      body: JSON.stringify({ model: config.model, messages, temperature: 0.3, max_tokens: 200 }),
     });
     const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
     if (!res.ok) return { ok: false, error: "provider_error", detail: `provider HTTP ${res.status}` };

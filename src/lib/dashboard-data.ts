@@ -38,10 +38,13 @@ export async function dashboardSummary(user: SessionUser): Promise<DashboardData
   const workspaceId = user.workspaceId;
   const [orders, conversations, products, customers, account, channels, notifications, announcements, activity, leads, bookings] =
     await Promise.all([
-      db.order.findMany({ where: { workspaceId }, orderBy: { createdAt: "desc" }, take: 100 }),
-      db.conversation.findMany({ where: { workspaceId }, orderBy: { updatedAt: "desc" }, take: 100,
-        include: { customer: true, channel: true, messages: { orderBy: { createdAt: "asc" }, take: 100 } } }),
-      db.product.findMany({ where: { workspaceId }, include: { category: true }, orderBy: { name: "asc" } }),
+      db.order.findMany({ where: { workspaceId }, orderBy: { createdAt: "desc" }, take: 50 }),
+      db.conversation.findMany({ where: { workspaceId }, orderBy: { updatedAt: "desc" }, take: 50,
+        select: { id: true, mode: true, handoverReason: true, updatedAt: true,
+          customer: { select: { name: true } }, channel: { select: { type: true } },
+          messages: { orderBy: { createdAt: "desc" }, take: 20,
+            select: { id: true, direction: true, body: true, transcript: true, type: true, createdAt: true } } } }),
+      db.product.findMany({ where: { workspaceId }, orderBy: { name: "asc" }, take: 500, select: { id: true, sku: true, name: true, priceBdt: true, stock: true, active: true, category: { select: { name: true } } } }),
       db.customer.count({ where: { workspaceId } }),
       db.creditAccount.findUnique({ where: { workspaceId }, include: { ledger: { orderBy: { createdAt: "desc" }, take: 50 } } }),
       db.channel.findMany({ where: { workspaceId } }),
@@ -51,6 +54,7 @@ export async function dashboardSummary(user: SessionUser): Promise<DashboardData
       db.lead.findMany({ where: { workspaceId }, orderBy: { id: "desc" }, take: 50 }),
       db.booking.findMany({ where: { workspaceId }, orderBy: { id: "desc" }, take: 50 }),
     ]);
+  for (const c of conversations) c.messages.reverse();
   return { orders, conversations, products, customers, account, channels, notifications, announcements, activity, leads, bookings } as DashboardData;
 }
 

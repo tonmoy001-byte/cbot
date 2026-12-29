@@ -12,8 +12,8 @@ export async function GET() {
     const db = prisma();
     if (db) {
       try {
-        await db.$queryRaw`SELECT 1`; dbReachable = true;
         const rows = await db.$queryRaw<Array<{ count: bigint }>>`SELECT COUNT(*)::bigint AS count FROM "_prisma_migrations" WHERE finished_at IS NOT NULL AND rolled_back_at IS NULL`;
+        dbReachable = true;
         migrationsApplied = Number(rows[0]?.count ?? 0);
       } catch { dbReachable = dbReachable ?? false; }
     }

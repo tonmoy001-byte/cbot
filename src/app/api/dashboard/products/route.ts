@@ -4,7 +4,7 @@ import { requireRole, sessionUser } from "@/lib/repo";
 import { prisma } from "@/lib/db";
 import { readJson } from "@/lib/http-guard";
 import { slugify, validateProduct } from "@/lib/catalog";
-import { loadBrain } from "@/lib/brain-db";
+import { invalidateBrain, loadBrain } from "@/lib/brain-db";
 
 export const dynamic = "force-dynamic";
 
@@ -44,5 +44,6 @@ export async function POST(req: Request) {
       category: input.category, photoLabel: input.name.slice(0, 2).toUpperCase(),
       imageUrl: input.imageUrl ?? null, slug: slugify(input.name), compareAtBdt: null } as object,
   } });
+  invalidateBrain(user.workspaceId);
   return NextResponse.json({ ok: true, product: { id: product.id, sku: product.sku, name: product.name } }, { status: 201 });
 }

@@ -3,6 +3,7 @@ import { sessionTokenFromCookie } from "@/lib/auth";
 import { requireRole, sessionUser } from "@/lib/repo";
 import { prisma } from "@/lib/db";
 import { readJson } from "@/lib/http-guard";
+import { invalidateBrain } from "@/lib/brain-db";
 
 export const dynamic = "force-dynamic";
 
@@ -33,5 +34,6 @@ export async function PUT(req: Request) {
       address: str(b.address, 300), hours: str(b.hours, 120), paymentNote: str(b.paymentNote, 300),
       description: str(b.description, 1000) },
   });
+  invalidateBrain(user.workspaceId);
   return NextResponse.json({ ok: true, profile });
 }

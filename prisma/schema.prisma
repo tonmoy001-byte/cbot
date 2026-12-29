@@ -206,6 +206,7 @@ model Conversation {
   updatedAt DateTime @updatedAt
   @@unique([channelId,customerId])
   @@index([workspaceId,status,updatedAt])
+  @@index([workspaceId,updatedAt])
   labels Json?
   claimedBy String?
   claimedAt DateTime?
@@ -224,6 +225,7 @@ model Message {
   creditCharged Int @default(0)
   conversation Conversation @relation(fields:[conversationId],references:[id],onDelete:Cascade)
   createdAt DateTime @default(now())
+  @@index([conversationId,createdAt])
 }
 model Category {
   id String @id @default(cuid())
@@ -231,6 +233,7 @@ model Category {
   name String
   workspace Workspace @relation(fields:[workspaceId],references:[id])
   products Product[]
+  @@index([workspaceId])
 }
 model Product {
   id String @id @default(cuid())
@@ -247,6 +250,7 @@ model Product {
   workspace Workspace @relation(fields:[workspaceId],references:[id])
   category Category? @relation(fields:[categoryId],references:[id])
   @@unique([workspaceId,sku])
+  @@index([workspaceId,active])
   costBdt Int?
   meta Json?
 }
@@ -317,6 +321,7 @@ model Order {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
   @@index([workspaceId,status,createdAt])
+  @@index([workspaceId,createdAt])
 }
 model Lead {
   id String @id @default(cuid())
